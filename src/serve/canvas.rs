@@ -1,0 +1,324 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 Finux contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A bounded, local relay. The host browser owns Area/brush mathematics and undo;
+//! the relay orders inputs, deduplicates retries, keeps the latest acknowledged
+//! snapshot for guests, and guards the sole autosave writer. No host migration.
+use super::{Answer, Ask, json_response, read_body, refuse};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Condvar, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+use tiny_http::Method;
+
+const LEASE: Duration = Duration::from_secs(60);
+const MAX_INPUTS: usize = 100000;
+static WAKE: Condvar = Condvar::new();
+static LIVE: LazyLock<Mutex<Option<Session>>> = LazyLock::new(Default::default);
+struct Contributor {
+    id: String,
+    name: String,
+    seen: Instant,
+    presence: Value,
+}
+struct Session {
+    id: String,
+    host: String,
+    seen: Instant,
+    area: String,
+    snapshot: Value,
+    originals: Value,
+    view: Value,
+    check: Value,
+    revision: u64,
+    cursor: u64,
+    next: u64,
+    people: HashMap<String, Contributor>,
+    queue: VecDeque<Value>,
+    inputs: HashMap<String, Value>,
+    events: VecDeque<Value>,
+}
+fn token() -> String {
+    format!("{:032x}", fastrand::u128(..))
+}
+fn header(cx: &Ask<'_>, key: &'static str) -> String {
+    cx.req.headers().iter().find(|h| h.field.equiv(key)).map_or_default(|h| h.value.to_string())
+}
+fn alive(s: &Session) -> bool {
+    s.seen.elapsed() < LEASE
+}
+fn status(s: &Session) -> Value {
+    json!({"session":s.id,"area":s.area,"revision":s.revision,"cursor":s.cursor,
+        "connected":alive(s),"view":s.view,"check":s.check,"contributors":s.people.values().map(|p|json!({
+            "id":p.id,"name":p.name,"connected":p.seen.elapsed()<LEASE,"presence":p.presence
+        })).collect::<Vec<_>>()})
+}
+fn text<'a>(v: &'a Value, field: &str) -> Result<&'a str> {
+    let s = v[field].as_str().context(format!("missing {field}"))?;
+    ensure!(!s.is_empty() && s.len() <= 160, "invalid {field}");
+    Ok(s)
+}
+fn create(v: Value) -> Result<(Session, String)> {
+    let area = text(&v["snapshot"], "name")?.to_string();
+    ensure!(crate::workspace::plain_name(&area), "invalid area name");
+    super::areas::guard_assignment(&area, &[])?;
+    let host = token();
+    let mut people = HashMap::new();
+    people
+        .insert(host.clone(), Contributor { id: token(), name: text(&v, "name")?.to_string(), seen: Instant::now(), presence: json!({}) });
+    Ok((
+        Session {
+            id: token(),
+            host: host.clone(),
+            seen: Instant::now(),
+            area,
+            snapshot: v["snapshot"].clone(),
+            originals: v["originals"].clone(),
+            view: Value::Null,
+            check: Value::Null,
+            revision: 0,
+            cursor: 0,
+            next: 0,
+            people,
+            queue: VecDeque::new(),
+            inputs: HashMap::new(),
+            events: VecDeque::new(),
+        },
+        host,
+    ))
+}
+fn enqueue(s: &mut Session, who: &str, v: &Value) -> Result<Value> {
+    let op = text(v, "op")?;
+    let key = format!("{who}:{op}");
+    if let Some(old) = s.inputs.get(&key) {
+        return Ok(old.clone());
+    }
+    ensure!(s.inputs.len() < MAX_INPUTS, "session input limit reached; save and start a new session");
+    ensure!(s.queue.len() < 256, "host is behind; retry this operation later");
+    let kind = text(&v["command"], "type")?;
+    ensure!(
+        ["select", "focus", "move", "terrain", "undo", "redo", "checkpoint", "check", "camera", "presence"].contains(&kind),
+        "unsupported shared command"
+    );
+    s.next += 1;
+    let input = json!({"seq":s.next,"op":op,"contributor":who,"command":v["command"],"key":key});
+    let receipt = json!({"seq":s.next,"op":op,"contributor":who,"status":"queued","revision":s.revision});
+    s.queue.push_back(input);
+    WAKE.notify_all();
+    s.inputs.insert(key, receipt.clone());
+    Ok(receipt)
+}
+fn acknowledge(s: &mut Session, v: &Value) -> Result<Value> {
+    let seq = v["seq"].as_u64().context("missing sequence")?;
+    if seq <= s.cursor {
+        return Ok(json!({"cursor":s.cursor,"revision":s.revision}));
+    }
+    let input = s.queue.front().context("no pending input")?;
+    ensure!(input["seq"].as_u64() == Some(seq), "inputs must be acknowledged in arrival order");
+    let changed = v["changed"].as_bool().unwrap_or(false);
+    if changed {
+        ensure!(v["snapshot"]["name"] == s.area, "snapshot names another map");
+        s.snapshot = v["snapshot"].clone();
+        s.revision += 1;
+    }
+    let input = s.queue.pop_front().expect("checked queue");
+    let receipt = json!({"seq":seq,"op":input["op"],"contributor":input["contributor"],"status":"applied", "revision":s.revision,"changed":changed,"error":v["error"],"result":v["result"]});
+    s.inputs.insert(input["key"].as_str().expect("relay key").to_string(), receipt.clone());
+    let event = json!({"seq":seq,"command":input["command"],"receipt":receipt,"patch":v["patch"]});
+    if !v["result"]["camera"].is_null() {
+        s.view = v["result"]["camera"].clone();
+    }
+    if !v["result"]["check"].is_null() {
+        s.check = v["result"]["check"].clone();
+    }
+    if (input["command"]["type"] == "presence" || input["command"]["type"] == "select" || input["command"]["type"] == "focus")
+        && let Some(p) = s.people.values_mut().find(|p| p.id == input["contributor"])
+    {
+        if input["command"]["type"] == "presence" {
+            p.presence = v["result"].clone();
+        } else {
+            p.presence["selection"] = v["result"]["selection"].clone();
+        }
+    }
+    s.cursor = seq;
+    s.events.push_back(event);
+    if s.events.len() > 256 {
+        s.events.pop_front();
+    }
+    Ok(json!({"cursor":s.cursor,"revision":s.revision}))
+}
+
+pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
+    // A live map cannot be replaced, deleted, re-imported or saved by a guest (or a stale single-user tab).
+    if !cx.path.starts_with("/api/canvas") {
+        if matches!(cx.path, "/api/save" | "/api/area" | "/api/import" | "/api/reimport") && cx.method != Method::Get {
+            let live = LIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(s) = live.as_ref().filter(|s| s.area == cx.query.text("name")) {
+                if header(cx, "X-Canvas-Host") != s.host || !alive(s) {
+                    return Some(refuse(409, "this map belongs to a shared session; only its connected host may save it"));
+                }
+                if cx.path != "/api/save" {
+                    return Some(refuse(409, "end the shared session before replacing its map"));
+                }
+            }
+        }
+        return None;
+    }
+    if crate::workspace::team() {
+        return Some(refuse(403, "shared canvas currently requires the personal local editor"));
+    }
+    let v = if cx.method == Method::Post {
+        let max = if matches!(cx.path, "/api/canvas/start" | "/api/canvas/ack") { super::body_max::AREA } else { super::body_max::FIELDS };
+        match read_body(cx.req, max) {
+            Ok(b) => match serde_json::from_slice::<Value>(&b) {
+                Ok(v) => v,
+                Err(e) => return Some(refuse(400, &e.to_string())),
+            },
+            Err(r) => return Some(r),
+        }
+    } else {
+        json!({})
+    };
+    let result = (|| -> Result<Value> {
+        let mut live = LIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cx.path == "/api/canvas/sessions" && cx.method == Method::Get {
+            return Ok(json!({"sessions":live.as_ref().filter(|s|alive(s)).map(status).into_iter().collect::<Vec<_>>() }));
+        }
+        if cx.path == "/api/canvas/start" && cx.method == Method::Post {
+            ensure!(live.is_none(), "a session already exists; end it explicitly before starting another");
+            let (s, host) = create(v.clone())?;
+            let answer = json!({"session":s.id,"token":host,"contributor":s.people[&host].id});
+            *live = Some(s);
+            return Ok(answer);
+        }
+        // Network-driven wakeups keep a hidden host responsive even when the
+        // browser throttles timers. One authenticated poll releases the map lock
+        // while it waits; other requests and path checks continue on the pool.
+        if cx.path == "/api/canvas/wake" && cx.method == Method::Get {
+            let t = header(cx, "X-Canvas-Token");
+            {
+                let s = live.as_mut().context("authoritative session is gone")?;
+                ensure!(cx.query.text("session") == s.id && t == s.host, "only the existing host may wait for commands");
+                s.seen = Instant::now();
+            }
+            if live.as_ref().is_some_and(|s| s.queue.is_empty()) {
+                let (next, _) = WAKE.wait_timeout(live, Duration::from_secs(2)).unwrap_or_else(std::sync::PoisonError::into_inner);
+                live = next;
+            }
+            let s = live.as_mut().context("authoritative session ended")?;
+            ensure!(cx.query.text("session") == s.id && t == s.host, "session ended or changed");
+            s.seen = Instant::now();
+            return Ok(json!({"wake":true}));
+        }
+        let s = live.as_mut().context("authoritative session is gone; no edits were forked")?;
+        ensure!(cx.query.text("session") == s.id, "session was replaced or ended");
+        let t = header(cx, "X-Canvas-Token");
+        if t == s.host {
+            s.seen = Instant::now();
+        }
+        ensure!(alive(s), "authoritative host disappeared; map is frozen; retain the host tab and recover its saved copy");
+        if cx.path == "/api/canvas/join" && cx.method == Method::Post {
+            ensure!(s.people.len() < 32, "session is full");
+            let t = token();
+            let id = token();
+            s.people.insert(
+                t.clone(),
+                Contributor { id: id.clone(), name: text(&v, "name")?.to_string(), seen: Instant::now(), presence: json!({}) },
+            );
+            return Ok(json!({"session":s.id,"token":t,"contributor":id}));
+        }
+        // A host token may explicitly end its frozen session, preserving its last snapshot on disk through normal autosave.
+        let is_host = t == s.host;
+        let who = {
+            let p = s.people.get_mut(&t).context("unknown contributor; join the session")?;
+            p.seen = Instant::now();
+            p.id.clone()
+        };
+        if is_host {
+            s.seen = Instant::now();
+        }
+        match (cx.method.clone(), cx.path) {
+            (Method::Get, "/api/canvas") => {
+                let mut out = status(s);
+                let after = cx.query.text("after").parse::<u64>().unwrap_or(0);
+                out["events"] = json!(s.events.iter().filter(|e| e["seq"].as_u64().is_some_and(|n| n > after)).collect::<Vec<_>>());
+                let gap = s.events.front().is_some_and(|e| e["seq"].as_u64().unwrap_or(0) > after + 1);
+                if cx.query.one("snapshot") || gap {
+                    out["snapshot"] = s.snapshot.clone();
+                    out["originals"] = s.originals.clone();
+                    out["resync"] = json!(true);
+                }
+                if is_host {
+                    out["pending"] = json!(s.queue.front());
+                }
+                Ok(out)
+            }
+            (Method::Post, "/api/canvas/command") => enqueue(s, &who, &v),
+            (Method::Get, "/api/canvas/result") => {
+                Ok(s.inputs.get(&format!("{who}:{}", cx.query.text("op"))).context("unknown operation")?.clone())
+            }
+            (Method::Post, "/api/canvas/check-result") => {
+                ensure!(is_host, "only the host checks the shared map");
+                s.check = v.clone();
+                Ok(json!({"revision":s.revision,"check":s.check}))
+            }
+            (Method::Post, "/api/canvas/checkpoint") => {
+                ensure!(is_host, "only the host checkpoints the shared map");
+                let dir = crate::workspace::areas_dir().join("checkpoints");
+                std::fs::create_dir_all(&dir)?;
+                let filename = format!("{}-r{}-{}.json", s.area, s.revision, token());
+                let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(&filename))?;
+                use std::io::Write;
+                file.write_all(&serde_json::to_vec(&s.snapshot)?)?;
+                file.sync_all()?;
+                Ok(json!({"file":filename,"revision":s.revision,"label":v["label"]}))
+            }
+            (Method::Post, "/api/canvas/ack") => {
+                ensure!(is_host, "only the host applies commands");
+                acknowledge(s, &v)
+            }
+            (Method::Post, "/api/canvas/end") => {
+                ensure!(is_host, "only the host ends a session");
+                *live = None;
+                Ok(json!({"ended":true}))
+            }
+            _ => anyhow::bail!("unknown canvas endpoint or method"),
+        }
+    })();
+    Some(match result {
+        Ok(v) => json_response(200, &v),
+        Err(e) => refuse(409, &format!("{e:#}")),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn session() -> Session {
+        create(json!({"snapshot":{"name":"test"},"name":"host"})).unwrap().0
+    }
+    #[test]
+    fn ordering_and_duplicate_retry() {
+        let mut s = session();
+        let v = json!({"op":"one","command":{"type":"undo"}});
+        assert_eq!(enqueue(&mut s, "a", &v).unwrap(), enqueue(&mut s, "a", &v).unwrap());
+        enqueue(&mut s, "b", &v).unwrap();
+        assert_eq!(s.queue.len(), 2);
+        assert!(acknowledge(&mut s, &json!({"seq":2})).is_err());
+        acknowledge(&mut s, &json!({"seq":1})).unwrap();
+        acknowledge(&mut s, &json!({"seq":1})).unwrap();
+        assert_eq!(s.cursor, 1);
+        assert_eq!(s.queue.len(), 1);
+    }
+    #[test]
+    fn snapshot_revision_and_failure_are_explicit() {
+        let mut s = session();
+        enqueue(&mut s, "a", &json!({"op":"one","command":{"type":"move"}})).unwrap();
+        acknowledge(&mut s, &json!({"seq":1,"changed":true,"snapshot":{"name":"test","objects":[1]}})).unwrap();
+        assert_eq!(s.revision, 1);
+        assert_eq!(s.snapshot["objects"], json!([1]));
+        s.seen = Instant::now() - LEASE;
+        assert!(!alive(&s));
+    }
+}

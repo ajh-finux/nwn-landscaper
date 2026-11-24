@@ -58,6 +58,26 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
                 },
             }
         }
+        (Method::Get, "/api/original-model") => {
+            let name = query.text("name");
+            match guard_assignment(&name, &[]).and_then(|()| crate::models::original_flat(&name, &query.text("key"))) {
+                Ok(flat) => json_response(200, &serde_json::to_value(flat).unwrap_or_default()),
+                Err(e) => fail(404, &e),
+            }
+        }
+        (Method::Get, "/api/original-texture") => {
+            let name = query.text("name");
+            let texture = query.text("texture");
+            let png = guard_assignment(&name, &[]).and_then(|()| {
+                anyhow::ensure!(super::query::short_name_ok(&texture), "bad texture resref");
+                let game = crate::models::original_game(&name)?;
+                crate::models::texture_png(&game, &texture)
+            });
+            match png {
+                Ok(png) => tiny_http::Response::from_data(png).with_header(response_header("Content-Type", "image/png")),
+                Err(e) => fail(404, &e),
+            }
+        }
         // An imported area's original objects, for the editor to draw and edit.
         (Method::Get, "/api/originals") => {
             let name = query.text("name");
@@ -68,7 +88,16 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
             } else {
                 let list = match crate::models::game() {
                     Ok(g) => {
-                        crate::import::original(&name).and_then(|o| o.git).map_or_default(|git| crate::things::describe_originals(g, &git))
+                        crate::import::original(&name).and_then(|o| o.git).map_or_default(|git| match crate::models::original_game(&name) {
+                            Ok(context) => crate::things::describe_originals(&context, &git),
+                            Err(e) => crate::things::describe_originals(g, &git)
+                                .into_iter()
+                                .map(|mut o| {
+                                    o["preview"] = serde_json::json!({"error":format!("import resource context unavailable: {e:#}")});
+                                    o
+                                })
+                                .collect(),
+                        })
                     }
                     _ => Vec::new(),
                 };

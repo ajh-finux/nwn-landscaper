@@ -434,14 +434,15 @@ pub fn describe_originals(game: &GameData, git: &Struct) -> Vec<Json> {
     for list in LISTS {
         let Some(kind) = ObjectKind::ALL.iter().copied().find(|k| k.list() == list) else { continue };
         for (i, s) in git.list(list).unwrap_or(&[]).iter().enumerate() {
-            let Some(([x, y, _], facing)) = position_of(list, s) else { continue };
+            let Some(([x, y, z], facing)) = position_of(list, s) else { continue };
             let text = |l: &str| s.string(l).map_or_default(|b| String::from_utf8_lossy(b).into_owned());
             let name = crate::blueprints::struct_name(game, s, name_label(kind));
             let outline = outline_of(list, s);
             out.push(serde_json::json!({
                 "key": orig_key(list, i, &text("Tag")), "list": list, "kind": kind_name(kind), "tag": text("Tag"),
                 "resref": s.resref("TemplateResRef").map_or_default(|r| r.to_string()), "name": name,
-                "x": x, "y": y, "bearing": facing, "outline": outline,
+                "x": x, "y": y, "z": z, "bearing": facing, "outline": outline,
+                "preview": instance_preview(game, kind, s),
                 "fields": current_fields(game, kind, s), "vars": plain_vars(s), "contents": current_contents(game, kind, s),
             }));
         }
@@ -449,10 +450,57 @@ pub fn describe_originals(game: &GameData, git: &Struct) -> Vec<Json> {
     out
 }
 
+/// Resource-aware metadata; failure remains explicit instead of dropping an object.
+pub fn instance_preview(game: &GameData, kind: ObjectKind, s: &Struct) -> Json {
+    let result = (|| -> Result<Option<String>> {
+        anyhow::ensure!(matches!(kind, ObjectKind::Placeable | ObjectKind::Door), "no static preview for this kind");
+        let row = mg_rules::appearance::AppearanceRow::of(kind, s).context("instance has no appearance")?;
+        let table = game.table(row.table)?;
+        Ok(row.model(Some(&table), &game.resman)?)
+    })();
+    match result {
+        Ok(Some(model)) => {
+            serde_json::json!({"model":model,"appearance":s.integer("Appearance"),"source":"instance appearance in imported hak/TLK context"})
+        }
+        Ok(None) => serde_json::json!({"error":"appearance has no supported model"}),
+        Err(e) => serde_json::json!({"error":format!("{e:#}")}),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::things::{add_var, mark_of};
+
+    #[test]
+    #[ignore = "requires NWN_ROOT to read a talk table; all appearance resources below are isolated memory fixtures"]
+    fn instance_preview_uses_the_hak_appearance_without_a_blueprint() {
+        use mg_resman::{LayerClass, MemContainer, ResKey, ResMan, priority};
+        let mut stock = MemContainer::new();
+        stock.insert(ResKey::parse("placeables", ResType::TWODA).unwrap(), b"2DA V2.0\n\n Label ModelName\n0 Stock plc_stock\n".as_slice());
+        stock.insert(ResKey::parse("plc_stock", ResType::MDL).unwrap(), b"".as_slice());
+        let mut hak = MemContainer::new();
+        hak.insert(ResKey::parse("placeables", ResType::TWODA).unwrap(), b"2DA V2.0\n\n Label ModelName\n0 Custom hv_custom\n".as_slice());
+        hak.insert(ResKey::parse("hv_custom", ResType::MDL).unwrap(), b"".as_slice());
+        let mut rm = ResMan::new();
+        rm.add(priority::KEY, "stock", LayerClass::Key, stock);
+        rm.add(priority::KEY + 100, "import hak", LayerClass::Erf, hak);
+        let game = GameData::new(rm, crate::models::game().unwrap().tlk().clone());
+        let mut instance = placeable(1.0, 2.0, 3.0);
+        instance.set("Appearance", Value::Dword(0));
+        assert!(instance.resref("TemplateResRef").is_none());
+        assert_eq!(instance_preview(&game, ObjectKind::Placeable, &instance)["model"], "hv_custom");
+        let git = {
+            let mut git = Struct::new(0);
+            git.set("Placeable List", Value::List(vec![instance.clone()]));
+            git
+        };
+        let described = describe_originals(&game, &git);
+        assert_eq!(described[0]["resref"], "");
+        assert_eq!(described[0]["z"], 3.0);
+        instance.set("Appearance", Value::Dword(999));
+        assert!(instance_preview(&game, ObjectKind::Placeable, &instance)["error"].is_string());
+    }
 
     fn placeable(x: f32, y: f32, z: f32) -> Struct {
         let mut s = Struct::new(9);

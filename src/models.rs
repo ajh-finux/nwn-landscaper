@@ -218,6 +218,48 @@ pub fn door_appearances(game: &GameData) -> Result<Vec<serde_json::Value>> {
     Ok(out)
 }
 
+/// Imported instances resolve in their retained module's hak/TLK context, never
+/// through the stock-only appearance catalogue. Cache by workspace AND context.
+pub fn original_game(name: &str) -> Result<Arc<nwn_bake::game::Game>> {
+    anyhow::ensure!(crate::workspace::plain_name(name), "bad import name");
+    let original = crate::import::original(name).context("no retained original import")?;
+    let key = format!("{}:{name}:{:?}:{:?}", crate::workspace::acting_user(), original.haks, original.tlk);
+    static GAMES: OnceLock<Mutex<HashMap<String, Arc<nwn_bake::game::Game>>>> = OnceLock::new();
+    let mut games = GAMES.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(game) = games.get(&key) {
+        return Ok(game.clone());
+    }
+    let tlk = original.tlk.map_or(nwn_bake::game::Tlk::None, nwn_bake::game::Tlk::Named);
+    let game = Arc::new(open_game(nwn_bake::game::Haks::List(original.haks), tlk)?);
+    games.insert(key, game.clone());
+    Ok(game)
+}
+
+/// Flatten the actual GIT instance appearance, even with an empty blueprint.
+pub fn original_flat(name: &str, key: &str) -> Result<Flat> {
+    let game = original_game(name)?;
+    let original = crate::import::original(name).context("no original")?;
+    let git = original.git.context("no original objects")?;
+    let (list, index) = crate::things::orig_place(key).context("invalid original identity")?;
+    let instance = git.list(list).and_then(|l| l.get(index)).context("original instance no longer exists")?;
+    let tag = instance.string("Tag").map_or_default(|b| String::from_utf8_lossy(b).into_owned());
+    anyhow::ensure!(crate::things::orig_key(list, index, &tag) == key, "original identity no longer matches");
+    let kind = crate::things::kind_of_list(list).context("unsupported original kind")?;
+    anyhow::ensure!(
+        matches!(kind, mg_rules::ObjectKind::Placeable | mg_rules::ObjectKind::Door),
+        "original kind has no static model preview"
+    );
+    let row = mg_rules::appearance::AppearanceRow::of(kind, instance).context("instance has no appearance")?;
+    let table = game.table(row.table)?;
+    let model = row.model(Some(&table), &game.resman)?.context("appearance has no supported model")?;
+    let mut flat = Flat::from((*game.flat(&model)?).clone());
+    anyhow::ensure!(!flat.mesh.positions.is_empty(), "model {model} has no supported static triangles");
+    for (texture, _, _) in &mut flat.mesh.groups {
+        *texture = format!("@original:{name}:{texture}");
+    }
+    Ok(flat)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Decal, Flat};

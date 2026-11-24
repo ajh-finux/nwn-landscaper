@@ -1329,3 +1329,56 @@ fn a_builder_deletes_only_their_own_areas_and_only_while_they_may_work_on_them()
     let (st, b) = s.raw("PUT", "/api/save?name=fresh&new=1", &bob, &area_json("fresh", 1, None));
     assert_eq!(st, 200, "{b}");
 }
+
+#[test]
+fn shared_canvas_orders_deduplicates_guards_saves_and_reconnects() {
+    use serde_json::{Value, json};
+    let server = Server::start("shared-canvas", &[], false);
+    let snapshot = json!({"name":"shared","tiles":1,"heights":"","created":"canvas","objects":[]});
+    let post = |path: &str, token: &str, v: Value| {
+        let (code, body) = server.editor("POST", path, &[("X-Canvas-Token", token)], v.to_string().as_bytes());
+        (code, serde_json::from_str::<Value>(&body).unwrap())
+    };
+    let (code, start) = post("/api/canvas/start", "", json!({"name":"host","snapshot":snapshot,"originals":[]}));
+    assert_eq!(code, 200, "{start}");
+    let id = start["session"].as_str().unwrap();
+    let host = start["token"].as_str().unwrap();
+    let path = |route: &str| format!("/api/canvas{route}?session={id}");
+    let (code, guest) = post(&path("/join"), "", json!({"name":"guest"}));
+    assert_eq!(code, 200);
+    let guest = guest["token"].as_str().unwrap();
+    let input = json!({"op":"retry-me","command":{"type":"move","identity":"object:1","x":2,"y":3}});
+    let first = post(&path("/command"), guest, input.clone());
+    assert_eq!(first.0, 200);
+    assert_eq!(first, post(&path("/command"), guest, input));
+    let (_, queued) = server.editor("GET", &path(""), &[("X-Canvas-Token", host)], &[]);
+    let queued: Value = serde_json::from_str(&queued).unwrap();
+    assert_eq!(queued["pending"]["seq"], 1);
+    assert_eq!(server.editor("GET", &path("/wake"), &[("X-Canvas-Token", guest)], &[]).0, 409);
+    assert_eq!(server.editor("GET", &path("/wake"), &[("X-Canvas-Token", host)], &[]).0, 200);
+
+    let updated = json!({"name":"shared","tiles":1,"heights":"","created":"canvas","objects":[{"id":1,"x":2,"y":3}]});
+    let ack = json!({"seq":1,"changed":true,"snapshot":updated,"result":{"changed":true},"patch":{"objects":updated["objects"]}});
+    assert_eq!(post(&path("/ack"), guest, ack.clone()).0, 409);
+    assert_eq!(post(&path("/ack"), host, json!({"seq":2})).0, 409);
+    let applied = post(&path("/ack"), host, ack.clone());
+    assert_eq!(applied.0, 200);
+    assert_eq!(applied.1["revision"], 1);
+    assert_eq!(post(&path("/ack"), host, ack), applied);
+    assert_eq!(server.editor("PUT", "/api/save?name=shared", &[], updated.to_string().as_bytes()).0, 409);
+    assert_eq!(server.editor("PUT", "/api/save?name=shared", &[("X-Canvas-Host", guest)], updated.to_string().as_bytes()).0, 409);
+    assert_eq!(server.editor("PUT", "/api/save?name=shared", &[("X-Canvas-Host", host)], updated.to_string().as_bytes()).0, 200);
+    let (_, copy) = server.editor("GET", &(path("") + "&snapshot=1"), &[("X-Canvas-Token", guest)], &[]);
+    let copy: Value = serde_json::from_str(&copy).unwrap();
+    assert_eq!(copy["snapshot"], updated);
+    assert_eq!(copy["revision"], 1);
+    let (code, checkpoint) = post(&path("/checkpoint"), host, json!({"label":"test"}));
+    assert_eq!(code, 200);
+    let file = server.data().join("areas/checkpoints").join(checkpoint["file"].as_str().unwrap());
+    assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(file).unwrap()).unwrap(), updated);
+    let server = server.restart(&[], false);
+    let (code, saved) = server.editor("GET", "/api/area?name=shared", &[], &[]);
+    assert_eq!(code, 200);
+    assert_eq!(serde_json::from_str::<Value>(&saved).unwrap(), updated);
+    assert_eq!(server.editor("GET", &format!("/api/canvas?session={id}"), &[("X-Canvas-Token", guest)], &[]).0, 409);
+}

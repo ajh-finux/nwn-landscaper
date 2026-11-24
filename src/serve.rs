@@ -9,6 +9,7 @@
 
 mod areas;
 mod blueprints;
+mod canvas;
 mod dialogs;
 mod export;
 mod files;
@@ -60,7 +61,9 @@ struct Gate {
 /// let through without it (still subject to the `Host`, `Origin` and `Sec-Fetch-Site` checks). Another site can at most
 /// show such a picture, never read it. Everything else under `/api/` (a preview's `scene.json` too) needs the header.
 fn picture_route(path: &str) -> bool {
-    ["/api/texture/", "/api/import/", "/api/import-file/", "/api/preview-icon/"].iter().any(|p| path.starts_with(p))
+    ["/api/texture/", "/api/import/", "/api/import-file/", "/api/preview-icon/", "/api/original-texture"]
+        .iter()
+        .any(|p| path.starts_with(p))
         || path.strip_prefix("/api/preview-file/").and_then(|rest| rest.split_once('/')).is_some_and(|(_, file)| file.starts_with("tex/"))
 }
 
@@ -207,8 +210,9 @@ pub fn serve(bind: &str, port: u16, web: &Path, reload_on_rebuild: bool) -> Resu
         let _ = crate::import::sources();
     });
     // A team server answers on a fixed set of threads; only heavy jobs take turns.
-    if crate::workspace::team() {
-        answer_on_threads(&server, TEAM_THREADS, |req| guarded(req, |r| answer(r, web, &gate)));
+    if crate::workspace::team() || !reload_on_rebuild {
+        let threads = if crate::workspace::team() { TEAM_THREADS } else { 4 };
+        answer_on_threads(&server, threads, |req| guarded(req, |r| answer(r, web, &gate)));
         return Ok(());
     }
     // With --reload-on-rebuild a rebuilt landscaper takes over: after answering a request, if the program file changed since
@@ -504,8 +508,17 @@ struct Ask<'a> {
 
 /// The API's areas, asked in turn: each answers the requests that are its own and returns `None` for the rest. No two
 /// match the same request; anything left is a file of the editor (GET) or refused with 405.
-const ROUTES: [fn(&mut Ask<'_>) -> Option<Answer>; 8] =
-    [team::route, areas::route, export::route, import::route, blueprints::route, scripts::route, dialogs::route, previews::route];
+const ROUTES: [fn(&mut Ask<'_>) -> Option<Answer>; 9] = [
+    team::route,
+    canvas::route,
+    areas::route,
+    export::route,
+    import::route,
+    blueprints::route,
+    scripts::route,
+    dialogs::route,
+    previews::route,
+];
 
 /// Answers one request (on one of the pool's threads on a team server), with the security headers every answer carries
 /// ([`security_headers`]).
