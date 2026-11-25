@@ -21,6 +21,7 @@ struct Contributor {
     name: String,
     seen: Instant,
     presence: Value,
+    kind: String,
 }
 struct Session {
     id: String,
@@ -40,6 +41,7 @@ struct Session {
     events: VecDeque<Value>,
     chat: VecDeque<Value>,
     chat_next: u64,
+    assistant: Value,
 }
 fn token() -> String {
     format!("{:032x}", fastrand::u128(..))
@@ -53,7 +55,7 @@ fn alive(s: &Session) -> bool {
 fn status(s: &Session) -> Value {
     json!({"session":s.id,"area":s.area,"revision":s.revision,"cursor":s.cursor,
         "connected":alive(s),"view":s.view,"check":s.check,"contributors":s.people.values().map(|p|json!({
-            "id":p.id,"name":p.name,"connected":p.seen.elapsed()<LEASE,"presence":p.presence
+            "id":p.id,"name":p.name,"kind":p.kind,"connected":p.seen.elapsed()<LEASE,"presence":p.presence
         })).collect::<Vec<_>>()})
 }
 fn text<'a>(v: &'a Value, field: &str) -> Result<&'a str> {
@@ -68,7 +70,7 @@ fn create(v: Value) -> Result<(Session, String)> {
     let host = token();
     let mut people = HashMap::new();
     people
-        .insert(host.clone(), Contributor { id: token(), name: text(&v, "name")?.to_string(), seen: Instant::now(), presence: json!({}) });
+        .insert(host.clone(), Contributor { id: token(), name: text(&v, "name")?.to_string(), seen: Instant::now(), presence: json!({}), kind: "human".into() });
     Ok((
         Session {
             id: token(),
@@ -88,6 +90,7 @@ fn create(v: Value) -> Result<(Session, String)> {
             events: VecDeque::new(),
             chat: VecDeque::new(),
             chat_next: 0,
+            assistant: Value::Null,
         },
         host,
     ))
@@ -124,10 +127,11 @@ fn chat(s: &mut Session, who: &str, v: &Value) -> Result<Value> {
     let body = v["text"].as_str().context("missing chat text")?.trim();
     ensure!(!body.is_empty() && body.chars().count() <= 1000, "chat needs 1–1000 characters");
     ensure!(!body.chars().any(|c| c.is_control() && c != '\n' && c != '\t'), "unsupported chat control character");
+    ensure!(v["reply_to"].is_null() || v["reply_to"].as_u64().is_some_and(|id| id > 0 && id <= s.chat_next), "invalid chat reply reference");
     let person = s.people.values().find(|p| p.id == who).context("unknown contributor")?;
     s.chat_next += 1;
     let sent_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
-    let message = json!({"id":s.chat_next,"contributor":who,"name":person.name,"text":body,"sent_at":sent_at});
+    let message = json!({"id":s.chat_next,"contributor":who,"name":person.name,"kind":person.kind,"text":body,"sent_at":sent_at,"reply_to":v["reply_to"]});
     s.chat.push_back(message.clone());
     if s.chat.len() > 100 {
         s.chat.pop_front();
@@ -248,11 +252,13 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
         ensure!(alive(s), "authoritative host disappeared; map is frozen; retain the host tab and recover its saved copy");
         if cx.path == "/api/canvas/join" && cx.method == Method::Post {
             ensure!(s.people.len() < 32, "session is full");
+            let kind = v["kind"].as_str().unwrap_or("human");
+            ensure!(["human", "agent"].contains(&kind), "invalid contributor kind");
             let t = token();
             let id = token();
             s.people.insert(
                 t.clone(),
-                Contributor { id: id.clone(), name: text(&v, "name")?.to_string(), seen: Instant::now(), presence: json!({}) },
+                Contributor { id: id.clone(), name: text(&v, "name")?.to_string(), seen: Instant::now(), presence: json!({}), kind: kind.to_string() },
             );
             return Ok(json!({"session":s.id,"token":t,"contributor":id}));
         }
@@ -270,6 +276,7 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
             (Method::Get, "/api/canvas") => {
                 let mut out = status(s);
                 out["chat"] = json!(s.chat);
+                out["assistant"] = s.assistant.clone();
                 let after = cx.query.text("after").parse::<u64>().unwrap_or(0);
                 out["events"] = json!(s.events.iter().filter(|e| e["seq"].as_u64().is_some_and(|n| n > after)).collect::<Vec<_>>());
                 let gap = s.events.front().is_some_and(|e| e["seq"].as_u64().unwrap_or(0) > after + 1);
@@ -285,6 +292,15 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
             }
             (Method::Post, "/api/canvas/command") => enqueue(s, &who, &v),
             (Method::Post, "/api/canvas/chat") => chat(s, &who, &v),
+            (Method::Post, "/api/canvas/assistant") => {
+                ensure!(s.people[&t].kind == "agent", "only an agent contributor publishes assistant status");
+                let state = text(&v, "state")?;
+                ensure!(["ready", "working", "queued", "error"].contains(&state), "invalid assistant state");
+                let detail = text(&v, "detail")?;
+                let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+                s.assistant = json!({"state":state,"detail":detail,"updated_at":at,"contributor":who});
+                Ok(json!({"changed":false,"revision":s.revision}))
+            }
             (Method::Get, "/api/canvas/result") => {
                 Ok(s.inputs.get(&format!("{who}:{}", cx.query.text("op"))).context("unknown operation")?.clone())
             }
@@ -360,6 +376,7 @@ mod tests {
         let first = chat(&mut s, &who, &input).unwrap();
         assert_eq!(first, chat(&mut s, &who, &input).unwrap());
         assert_eq!(first["message"]["name"], "host");
+        assert_eq!(first["message"]["kind"], "human");
         assert_eq!(first["changed"], false);
         assert_eq!(s.chat.len(), 1);
         assert_eq!(s.snapshot, snapshot);

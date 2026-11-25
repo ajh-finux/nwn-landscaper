@@ -19,7 +19,7 @@ async function http(path, body, suffix='') {
 async function join() {
     if(token)return;
     if(!session){const list=await http('/api/canvas/sessions');if(list.sessions.length!==1)throw new Error('Open the map in the editor and Host this map first');session=list.sessions[0].session;}
-    const joined=await http('/api/canvas/join',{name:process.env.LANDSCAPER_CONTRIBUTOR || 'AI designer'});
+    const joined=await http('/api/canvas/join',{name:process.env.LANDSCAPER_CONTRIBUTOR || 'AI designer',kind:'agent'});
     token=joined.token;contributor=joined.contributor;
 }
 async function state(snapshot=false){await join();return http('/api/canvas',null,snapshot?'snapshot=1':'');}
@@ -56,7 +56,7 @@ serveStdio(()=>{
         });
     }
     tool('inspect_session','Inspect the authoritative map, contributors, selections and named objects. No export or deployment.',{query:z.string().optional(),limit:z.number().int().min(1).max(500).default(100)},async({query='',limit})=>{
-        const s=await state(true);return {changed:false,revision:s.revision,error:null,session:s.session,area:s.area,connected:s.connected,contributor,contributors:s.contributors,view:s.view,chat:s.chat || [],
+        const s=await state(true);return {changed:false,revision:s.revision,error:null,session:s.session,area:s.area,connected:s.connected,contributor,contributors:s.contributors,view:s.view,chat:s.chat || [],assistant:s.assistant,
             map:{tiles:s.snapshot.tiles,tilesY:s.snapshot.tilesY,metres:[s.snapshot.tiles*10,s.snapshot.tilesY*10]},
             objects:objects(s).filter(o=>`${o.name} ${o.tag} ${o.identity}`.toLowerCase().includes(query.toLowerCase())).slice(0,limit)};
     });

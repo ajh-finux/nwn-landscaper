@@ -114,3 +114,20 @@ autosave. History is in memory for this session only and ends with the session o
 engine restart. The MCP inspect_session result includes chat; send_chat_message
 posts to the same conversation. Chat is coordination text, not an automatic edit
 instruction or a voice service.
+
+## Agent notifications and chat layout
+
+Agent clients join with `kind: "agent"`; ordinary browser controllers default to
+`human`. Messages retain this annotation so notification adapters can ignore agent
+replies and avoid feedback loops. This is an identity annotation in personal mode,
+not a permission tier. Optional `reply_to` identifies an existing chat message.
+Authenticated agent clients publish short-lived `ready`/`working`/`queued`/`error`
+status through `/api/canvas/assistant`; the editor marks stale heartbeats offline.
+A local adapter may use chat events to notify its linked AI conversation and send
+replies through the same API. The editor does not start an AI process or expose
+external control endpoints itself.
+
+Chat now reserves a real layout row. Drag its top edge, or focus the separator
+and use Up/Down, Home/End to resize it. Its local height is remembered. The map
+renderer resizes into the visible space above chat; minimising restores map space
+while retaining the same shared camera target.

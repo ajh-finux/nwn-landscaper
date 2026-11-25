@@ -1360,6 +1360,15 @@ fn shared_canvas_orders_deduplicates_guards_saves_and_reconnects() {
     assert_eq!(state["chat"][0]["text"], "Hello from guest");
     assert_eq!(state["snapshot"], snapshot);
     assert!(state["pending"].is_null());
+    assert_eq!(post(&path("/assistant"), host, json!({"state":"ready","detail":"test"})).0, 409);
+    let (_, agent) = post(&path("/join"), "", json!({"name":"AI","kind":"agent"}));
+    let agent = agent["token"].as_str().unwrap();
+    assert_eq!(post(&path("/assistant"), agent, json!({"state":"ready","detail":"connected"})).0, 200);
+    assert_eq!(post(&path("/assistant"), agent, json!({"state":"forged","detail":"connected"})).0, 409);
+    let (_, status) = server.editor("GET", &path(""), &[("X-Canvas-Token", guest)], &[]);
+    let status: Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(status["assistant"]["state"], "ready");
+    assert_eq!(status["revision"], 0);
     let input = json!({"op":"retry-me","command":{"type":"move","identity":"object:1","x":2,"y":3}});
     let first = post(&path("/command"), guest, input.clone());
     assert_eq!(first.0, 200);
