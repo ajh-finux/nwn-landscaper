@@ -22,7 +22,7 @@ per-area save locks and heavy-job serialization remain in effect.
 
 ## Commands and boundaries
 
-All edits use `/api/canvas/command`: `{op, command}` with the joined contributor's
+All edits use `/api/canvas/command`: `{op, area, command}` with the joined contributor's
 `X-Canvas-Token`. The response is a queued receipt. `/api/canvas/result?op=...`
 returns its final error/result/revision. The browser host alone may acknowledge
 commands, save, checkpoint, and publish path-check results. A retry retains its
@@ -40,7 +40,16 @@ Raise, Lower and Smooth reuse the web editor's brush. A terrain command contains
 command is one global undo step. A continuous human drag emits bounded dabs; undo
 reverses the latest dab, including when another contributor interleaved a stroke.
 It never rewinds a different contributor's intervening action as part of a drag.
-Other editor mutation tools are disabled during sharing; end sharing to use them.
+The remaining editing tools use `brush` (Flatten/Paint/Dig as well as sculpting),
+`water`, `room`, `ramp`, `descent`, `create`, `edit`, `remove`, `restore`, `revert`,
+`scatter`, `entrance`, and `properties`. They reuse the same editor algorithms,
+including flood fill, cave carving and stairs. Water levels are absolute metres;
+`water` set/remove acts on the body at the given east/north point. Structured
+properties are validated before changing the document. Patches include paint,
+water, entrances and metadata, so guest undo and reconnect retain the entire map.
+Scatter takes a bounded count, explicit seed and spacing; repeated operations do
+not reroll placement. Imported objects retain stable keys; restore/revert work on
+the original instance, without recreating it.
 
 Checkpoints are exclusive files under the existing areas directory's `checkpoints/`
 folder, labelled by map and revision. Path checks capture the submitted revision,
@@ -83,8 +92,10 @@ The adapter joins the single active session as `AI designer` (override with
 `LANDSCAPER_CONTRIBUTOR`; choose a session with `LANDSCAPER_SESSION`). It exposes
 inspect_session, select_object (optional shared focus), move_object, terrain_stroke,
 undo, redo, checkpoint, run_path_check and get_path_check. Results include changed,
-revision and error. Reuse `operation_id` when retrying a timed-out edit. No export,
-deployment, game-server control or speech system is exposed. A tool process is not
+revision and error. The adapter also exposes send_chat_message, inspect_terrain,
+list_resources, read_resource, edit_map, map_file and write_resource (16 tools).
+Reuse `operation_id` when retrying a timed-out edit. Local export and resource
+files are supported; game-server deployment/control and speech are not exposed. A tool process is not
 the canvas transport, and must not replace the authoritative browser.
 
 ## Imported-instance previews
@@ -131,3 +142,29 @@ Chat now reserves a real layout row. Drag its top edge, or focus the separator
 and use Up/Down, Home/End to resize it. Its local height is remembered. The map
 renderer resizes into the visible space above chat; minimising restores map space
 while retaining the same shared camera target.
+
+## Shared file operations
+
+`file` commands run on the host after it verifies the current saved map. New maps,
+imports and Save As copies require a fresh name and never replace an existing map.
+Copy retains the complete import context and remaps its owned resource IDs. Open
+switches the authoritative map for all contributors, retaining session chat and
+sequence numbers. An `area` input guard prevents queued old-map gestures from
+editing the newly opened map. The host alone publishes replacement snapshots.
+
+File operations include create (all existing terrain starters), open, save, copy,
+import from discovered sources or uploaded modules, export, package and delete.
+Delete refuses the open map and requires confirmation matching the exact other
+map name; the existing engine moves it into its recoverable deleted folder. The
+human File menu includes Save As, and Open lists deletable non-current maps.
+
+Script, conversation and custom blueprint creation/saving/deletion are available
+through the resource tools; script saves use the existing native compiler. These
+are separate files, outside map Undo, with the editor's existing access and name
+checks. Resource deletion requires the exact resref confirmation. Shared browser
+property forms edit contributor-local drafts and submit semantic commands.
+Resource authoring through the AI does not publish or restart a game server.
+
+The optional LANDSCAPER_TOKEN and LANDSCAPER_CONTRIBUTOR_ID environment variables
+let a local owner adapter reuse a joined agent identity across short tool calls.
+Keep tokens private. These are personal-mode credentials, not user accounts.

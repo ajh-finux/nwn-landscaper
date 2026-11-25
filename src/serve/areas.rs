@@ -33,6 +33,13 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
                 Err(e) => conflict(&name, &e).unwrap_or_else(|| fail(400, &e)),
             }
         }
+        (Method::Post, "/api/copy") => {
+            let _job = super::job();
+            match copy_area(&query.text("source"), &query.text("name")) {
+                Ok(value) => json_response(200, &value),
+                Err(e) => fail(409, &e),
+            }
+        }
         // Deleting an area (see `delete_area`); a heavy job's turn, so no export or import of it is under way meanwhile.
         (Method::Delete, "/api/area") => {
             let name = query.text("name");
@@ -287,6 +294,131 @@ pub(super) fn version(saved: Option<&[u8]>) -> String {
 
 /// The version of an area with no working copy (see [`version`]).
 pub(super) const NO_COPY: &str = "none";
+
+/// Copies a saved working map and its complete import context under a fresh
+/// identity. No overwrite or source write; publish only after every resource was
+/// copied. The same destination lock as save closes the name-check/write race.
+fn copy_area(source: &str, name: &str) -> Result<serde_json::Value> {
+    anyhow::ensure!(area_name_ok(source) && area_name_ok(name) && source != name, "invalid copy names");
+    guard_assignment(source, &[])?;
+    guard_new_name(name)?;
+    let path = areas_dir().join(format!("{name}.json"));
+    let lock = area_lock(&path);
+    let _turn = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    anyhow::ensure!(!area_exists(name), "destination already exists");
+    let (bytes, _) = load_area(source)?;
+    let mut value: serde_json::Value = serde_json::from_slice(&bytes)?;
+    value["name"] = name.into();
+    if value["module"] == source {
+        value["module"] = name.into();
+    }
+    if value["settings"]["tag"] == source {
+        value["settings"]["tag"] = name.into();
+    }
+    value["created"] = format!("copy-{name}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()).into();
+    let from = exports_dir().join(format!("{source}.import"));
+    let to = exports_dir().join(format!("{name}.import"));
+    let old_prefix = format!("@import:{source}");
+    let new_prefix = format!("@import:{name}");
+    // Only resource references change; scripts, tags and original object keys
+    // keep their meaning. The original area's ARE/GIT and source note are kept.
+    if let Some(palette) = value["palette"].as_array_mut() {
+        for item in palette {
+            relabel(item, &old_prefix, &new_prefix);
+        }
+    }
+    if let Some(objects) = value["objects"].as_array_mut() {
+        for object in objects {
+            relabel(&mut object["model"], &old_prefix, &new_prefix);
+        }
+    }
+    let staging = exports_dir().join(format!(".copy-{name}-{}", std::process::id()));
+    anyhow::ensure!(!staging.exists(), "copy staging already exists; retain it for recovery");
+    let result = (|| -> Result<()> {
+        if from.exists() {
+            copy_context(&from, &staging, &from, &to, &old_prefix, &new_prefix)?;
+            std::fs::rename(&staging, &to)?;
+        }
+        let data = serde_json::to_vec_pretty(&value)?;
+        crate::quota::room(name, data.len() as u64)?;
+        std::fs::create_dir_all(areas_dir())?;
+        crate::atomic::write(&path, &data)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        // These destinations were created exclusively by this failed operation.
+        if staging.exists() {
+            let _ = std::fs::remove_dir_all(&staging);
+        }
+        if to.exists() {
+            let _ = std::fs::remove_dir_all(&to);
+        }
+    }
+    result?;
+    crate::quota::forget();
+    Ok(serde_json::json!({"copied":name,"source":source,"import_context":from.exists()}))
+}
+fn relabel(value: &mut serde_json::Value, from: &str, to: &str) {
+    if let Some(s) = value.as_str()
+        && (s == from || s.strip_prefix(from).is_some_and(|tail| tail.starts_with(':')))
+    {
+        *value = format!("{to}{}", &s[from.len()..]).into();
+    }
+}
+fn context_labels(value: &mut serde_json::Value, from: &std::path::Path, to: &std::path::Path, old: &str, new: &str) {
+    match value {
+        serde_json::Value::Array(values) => {
+            for v in values {
+                context_labels(v, from, to, old, new);
+            }
+        }
+        serde_json::Value::Object(values) => {
+            for v in values.values_mut() {
+                context_labels(v, from, to, old, new);
+            }
+        }
+        serde_json::Value::String(s) => {
+            if let Ok(tail) = std::path::Path::new(s.as_str()).strip_prefix(from) {
+                *s = to.join(tail).to_string_lossy().into_owned();
+            } else if s == old || s.strip_prefix(old).is_some_and(|tail| tail.starts_with(':')) {
+                *s = format!("{new}{}", &s[old.len()..]);
+            }
+        }
+        _ => {}
+    }
+}
+fn copy_context(
+    from: &std::path::Path,
+    to: &std::path::Path,
+    root: &std::path::Path,
+    target: &std::path::Path,
+    old: &str,
+    new: &str,
+) -> Result<()> {
+    std::fs::create_dir(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let dest = to.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_context(&entry.path(), &dest, root, target, old, new)?;
+        } else {
+            anyhow::ensure!(kind.is_file(), "import context contains a link or special file; copy refused");
+            let size = entry.metadata()?.len();
+            crate::quota::room(new, size)?;
+            if entry.path().extension().is_some_and(|e| e == "json") {
+                let bytes = std::fs::read(entry.path())?;
+                let mut value: serde_json::Value = serde_json::from_slice(&bytes)?;
+                context_labels(&mut value, root, target, old, new);
+                std::fs::write(dest, serde_json::to_vec(&value)?)?;
+            } else {
+                std::fs::copy(entry.path(), dest)?;
+            }
+            crate::quota::wrote(size);
+        }
+    }
+    Ok(())
+}
 
 /// Whether the workspace has an area called `name`: a working copy, an export or an import.
 pub(super) fn area_exists(name: &str) -> bool {
@@ -640,5 +772,30 @@ mod tests {
         for bad in ["", ".x", "a b", "a/b", "a;b", &"x".repeat(65)] {
             assert!(!resref_ok(bad), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+    #[test]
+    fn copy_context_relabels_only_owned_resources_and_keeps_binary_files() {
+        let dir = std::env::temp_dir().join(format!("ls-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("old.import");
+        let to = dir.join("new.import");
+        std::fs::create_dir_all(from.join("resources")).unwrap();
+        std::fs::write(from.join("area.are"), [0, 255, 24]).unwrap();
+        let note = serde_json::json!({"path":from.join("resources").to_string_lossy(),"texture":"@import:old:0001","other":"@import:older","tag":"old"});
+        std::fs::write(from.join("source.json"), serde_json::to_vec(&note).unwrap()).unwrap();
+        copy_context(&from, &to, &from, &to, "@import:old", "@import:new").unwrap();
+        assert_eq!(std::fs::read(to.join("area.are")).unwrap(), [0, 255, 24]);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(from.join("source.json")).unwrap()).unwrap(), note);
+        let copied: serde_json::Value = serde_json::from_slice(&std::fs::read(to.join("source.json")).unwrap()).unwrap();
+        assert_eq!(copied["path"], to.join("resources").to_string_lossy().as_ref());
+        assert_eq!(copied["texture"], "@import:new:0001");
+        assert_eq!(copied["other"], "@import:older");
+        assert_eq!(copied["tag"], "old");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

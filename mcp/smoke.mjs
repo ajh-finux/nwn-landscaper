@@ -8,7 +8,7 @@ const client=new Client({name:'canvas-smoke',version:'0.1.0'});
 const transport=new StdioClientTransport({command:process.execPath,args:[new URL('./server.mjs',import.meta.url).pathname],env:{...process.env}});
 await client.connect(transport);
 try {
- const list=await client.listTools();assert.equal(list.tools.length,9);
+ const list=await client.listTools();assert.equal(list.tools.length,16);
  const call=async(name,args={})=>{
   const result=await client.callTool({name,arguments:args});
   const v=result.structuredContent || JSON.parse(result.content[0].text);

@@ -69,8 +69,10 @@ fn create(v: Value) -> Result<(Session, String)> {
     super::areas::guard_assignment(&area, &[])?;
     let host = token();
     let mut people = HashMap::new();
-    people
-        .insert(host.clone(), Contributor { id: token(), name: text(&v, "name")?.to_string(), seen: Instant::now(), presence: json!({}), kind: "human".into() });
+    people.insert(
+        host.clone(),
+        Contributor { id: token(), name: text(&v, "name")?.to_string(), seen: Instant::now(), presence: json!({}), kind: "human".into() },
+    );
     Ok((
         Session {
             id: token(),
@@ -105,11 +107,39 @@ fn enqueue(s: &mut Session, who: &str, v: &Value) -> Result<Value> {
     ensure!(s.queue.len() < 256, "host is behind; retry this operation later");
     let kind = text(&v["command"], "type")?;
     ensure!(
-        ["select", "focus", "move", "terrain", "undo", "redo", "checkpoint", "check", "camera", "presence"].contains(&kind),
+        [
+            "select",
+            "focus",
+            "move",
+            "terrain",
+            "brush",
+            "water",
+            "room",
+            "ramp",
+            "descent",
+            "create",
+            "edit",
+            "remove",
+            "restore",
+            "revert",
+            "scatter",
+            "entrance",
+            "properties",
+            "file",
+            "undo",
+            "redo",
+            "checkpoint",
+            "check",
+            "camera",
+            "presence"
+        ]
+        .contains(&kind),
         "unsupported shared command"
     );
+    let area = v["area"].as_str().unwrap_or(&s.area);
+    ensure!(area == s.area, "map changed; inspect the current session before editing");
     s.next += 1;
-    let input = json!({"seq":s.next,"op":op,"contributor":who,"command":v["command"],"key":key});
+    let input = json!({"area":area,"seq":s.next,"op":op,"contributor":who,"command":v["command"],"key":key});
     let receipt = json!({"seq":s.next,"op":op,"contributor":who,"status":"queued","revision":s.revision});
     s.queue.push_back(input);
     WAKE.notify_all();
@@ -127,7 +157,10 @@ fn chat(s: &mut Session, who: &str, v: &Value) -> Result<Value> {
     let body = v["text"].as_str().context("missing chat text")?.trim();
     ensure!(!body.is_empty() && body.chars().count() <= 1000, "chat needs 1–1000 characters");
     ensure!(!body.chars().any(|c| c.is_control() && c != '\n' && c != '\t'), "unsupported chat control character");
-    ensure!(v["reply_to"].is_null() || v["reply_to"].as_u64().is_some_and(|id| id > 0 && id <= s.chat_next), "invalid chat reply reference");
+    ensure!(
+        v["reply_to"].is_null() || v["reply_to"].as_u64().is_some_and(|id| id > 0 && id <= s.chat_next),
+        "invalid chat reply reference"
+    );
     let person = s.people.values().find(|p| p.id == who).context("unknown contributor")?;
     s.chat_next += 1;
     let sent_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
@@ -150,7 +183,15 @@ fn acknowledge(s: &mut Session, v: &Value) -> Result<Value> {
     ensure!(input["seq"].as_u64() == Some(seq), "inputs must be acknowledged in arrival order");
     let changed = v["changed"].as_bool().unwrap_or(false);
     if changed {
-        ensure!(v["snapshot"]["name"] == s.area, "snapshot names another map");
+        if input["command"]["type"] == "file" && input["command"]["action"] == "open" {
+            let name = text(&input["command"], "name")?;
+            ensure!(super::query::area_name_ok(name) && v["snapshot"]["name"] == name, "opened snapshot names another map");
+            s.area = name.to_string();
+            s.originals = v["patch"]["originals"].clone();
+            s.check = Value::Null;
+        } else {
+            ensure!(v["snapshot"]["name"] == s.area, "snapshot names another map");
+        }
         s.snapshot = v["snapshot"].clone();
         s.revision += 1;
     }
@@ -184,7 +225,7 @@ fn acknowledge(s: &mut Session, v: &Value) -> Result<Value> {
 pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
     // A live map cannot be replaced, deleted, re-imported or saved by a guest (or a stale single-user tab).
     if !cx.path.starts_with("/api/canvas") {
-        if matches!(cx.path, "/api/save" | "/api/area" | "/api/import" | "/api/reimport") && cx.method != Method::Get {
+        if matches!(cx.path, "/api/save" | "/api/area" | "/api/import" | "/api/reimport" | "/api/copy") && cx.method != Method::Get {
             let live = LIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(s) = live.as_ref().filter(|s| s.area == cx.query.text("name")) {
                 if header(cx, "X-Canvas-Host") != s.host || !alive(s) {
@@ -258,7 +299,13 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
             let id = token();
             s.people.insert(
                 t.clone(),
-                Contributor { id: id.clone(), name: text(&v, "name")?.to_string(), seen: Instant::now(), presence: json!({}), kind: kind.to_string() },
+                Contributor {
+                    id: id.clone(),
+                    name: text(&v, "name")?.to_string(),
+                    seen: Instant::now(),
+                    presence: json!({}),
+                    kind: kind.to_string(),
+                },
             );
             return Ok(json!({"session":s.id,"token":t,"contributor":id}));
         }
@@ -345,6 +392,19 @@ mod tests {
         create(json!({"snapshot":{"name":"test"},"name":"host"})).unwrap().0
     }
     #[test]
+    fn shared_file_open_keeps_chat_and_refuses_stale_map_inputs() {
+        let mut s = session();
+        enqueue(&mut s, "a", &json!({"op":"open","area":"test","command":{"type":"file","action":"open","name":"next"}})).unwrap();
+        enqueue(&mut s, "a", &json!({"op":"old-edit","area":"test","command":{"type":"water","action":"set","x":1,"y":1,"level":3}}))
+            .unwrap();
+        acknowledge(&mut s, &json!({"seq":1,"changed":true,"snapshot":{"name":"next"},"patch":{"originals":[]}})).unwrap();
+        assert_eq!(s.area, "next");
+        assert_eq!(s.queue.front().unwrap()["area"], "test");
+        assert!(enqueue(&mut s, "a", &json!({"op":"new-old-edit","area":"test","command":{"type":"undo"}})).is_err());
+        acknowledge(&mut s, &json!({"seq":2,"changed":false,"error":"map changed"})).unwrap();
+        assert_eq!(s.revision, 1);
+    }
+    #[test]
     fn ordering_and_duplicate_retry() {
         let mut s = session();
         let v = json!({"op":"one","command":{"type":"undo"}});
@@ -406,5 +466,4 @@ mod tests {
         assert!(status(&s).get("chat").is_none());
         assert_eq!(s.chat.len(), 1);
     }
-
 }
