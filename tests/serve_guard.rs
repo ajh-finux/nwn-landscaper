@@ -1347,6 +1347,19 @@ fn shared_canvas_orders_deduplicates_guards_saves_and_reconnects() {
     let (code, guest) = post(&path("/join"), "", json!({"name":"guest"}));
     assert_eq!(code, 200);
     let guest = guest["token"].as_str().unwrap();
+    let message = json!({"op":"chat-retry","text":"Hello from guest"});
+    let chat = post(&path("/chat"), guest, message.clone());
+    assert_eq!(chat.0, 200);
+    assert_eq!(chat, post(&path("/chat"), guest, message));
+    assert_eq!(chat.1["message"]["name"], "guest");
+    assert_eq!(chat.1["revision"], 0);
+    assert_eq!(post(&path("/chat"), "unknown", json!({"op":"bad","text":"hello"})).0, 409);
+    let (_, state) = server.editor("GET", &(path("") + "&snapshot=1"), &[("X-Canvas-Token", host)], &[]);
+    let state: Value = serde_json::from_str(&state).unwrap();
+    assert_eq!(state["chat"].as_array().unwrap().len(), 1);
+    assert_eq!(state["chat"][0]["text"], "Hello from guest");
+    assert_eq!(state["snapshot"], snapshot);
+    assert!(state["pending"].is_null());
     let input = json!({"op":"retry-me","command":{"type":"move","identity":"object:1","x":2,"y":3}});
     let first = post(&path("/command"), guest, input.clone());
     assert_eq!(first.0, 200);
@@ -1372,6 +1385,7 @@ fn shared_canvas_orders_deduplicates_guards_saves_and_reconnects() {
     let copy: Value = serde_json::from_str(&copy).unwrap();
     assert_eq!(copy["snapshot"], updated);
     assert_eq!(copy["revision"], 1);
+    assert_eq!(copy["chat"].as_array().unwrap().len(), 1);
     let (code, checkpoint) = post(&path("/checkpoint"), host, json!({"label":"test"}));
     assert_eq!(code, 200);
     let file = server.data().join("areas/checkpoints").join(checkpoint["file"].as_str().unwrap());

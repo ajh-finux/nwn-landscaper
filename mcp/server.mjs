@@ -56,9 +56,12 @@ serveStdio(()=>{
         });
     }
     tool('inspect_session','Inspect the authoritative map, contributors, selections and named objects. No export or deployment.',{query:z.string().optional(),limit:z.number().int().min(1).max(500).default(100)},async({query='',limit})=>{
-        const s=await state(true);return {changed:false,revision:s.revision,error:null,session:s.session,area:s.area,connected:s.connected,contributor,contributors:s.contributors,view:s.view,
+        const s=await state(true);return {changed:false,revision:s.revision,error:null,session:s.session,area:s.area,connected:s.connected,contributor,contributors:s.contributors,view:s.view,chat:s.chat || [],
             map:{tiles:s.snapshot.tiles,tilesY:s.snapshot.tilesY,metres:[s.snapshot.tiles*10,s.snapshot.tilesY*10]},
             objects:objects(s).filter(o=>`${o.name} ${o.tag} ${o.identity}`.toLowerCase().includes(query.toLowerCase())).slice(0,limit)};
+    });
+    tool('send_chat_message','Send plain text to the shared session chat. Does not edit or save the map.',{text:z.string().min(1).max(1000),operation_id},async({text,operation_id:op=randomUUID()})=>{
+        await join();return http('/api/canvas/chat',{op,text});
     });
     tool('select_object','Select or focus a feature. Focus updates the shared camera.',{identity,focus:z.boolean().default(false),operation_id},({identity,focus,operation_id})=>command({type:focus?'focus':'select',identity},operation_id));
     tool('move_object','Move the same visible object in area metres; globally undoable.',{identity,x:metre,y:metre,bearing:z.number().min(-Math.PI*2).max(Math.PI*2).optional(),operation_id},({operation_id,...args})=>command({type:'move',...args},operation_id));

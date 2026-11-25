@@ -38,6 +38,8 @@ struct Session {
     queue: VecDeque<Value>,
     inputs: HashMap<String, Value>,
     events: VecDeque<Value>,
+    chat: VecDeque<Value>,
+    chat_next: u64,
 }
 fn token() -> String {
     format!("{:032x}", fastrand::u128(..))
@@ -84,6 +86,8 @@ fn create(v: Value) -> Result<(Session, String)> {
             queue: VecDeque::new(),
             inputs: HashMap::new(),
             events: VecDeque::new(),
+            chat: VecDeque::new(),
+            chat_next: 0,
         },
         host,
     ))
@@ -107,6 +111,30 @@ fn enqueue(s: &mut Session, who: &str, v: &Value) -> Result<Value> {
     s.queue.push_back(input);
     WAKE.notify_all();
     s.inputs.insert(key, receipt.clone());
+    Ok(receipt)
+}
+// Chat has its own sequence and never enters the map queue, undo or autosave.
+fn chat(s: &mut Session, who: &str, v: &Value) -> Result<Value> {
+    let op = text(v, "op")?;
+    let key = format!("chat:{who}:{op}");
+    if let Some(old) = s.inputs.get(&key) {
+        return Ok(old.clone());
+    }
+    ensure!(s.inputs.len() < MAX_INPUTS, "session input limit reached; start a new session");
+    let body = v["text"].as_str().context("missing chat text")?.trim();
+    ensure!(!body.is_empty() && body.chars().count() <= 1000, "chat needs 1–1000 characters");
+    ensure!(!body.chars().any(|c| c.is_control() && c != '\n' && c != '\t'), "unsupported chat control character");
+    let person = s.people.values().find(|p| p.id == who).context("unknown contributor")?;
+    s.chat_next += 1;
+    let sent_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    let message = json!({"id":s.chat_next,"contributor":who,"name":person.name,"text":body,"sent_at":sent_at});
+    s.chat.push_back(message.clone());
+    if s.chat.len() > 100 {
+        s.chat.pop_front();
+    }
+    let receipt = json!({"changed":false,"revision":s.revision,"error":null,"sent":true,"message":message,"operation_id":op});
+    s.inputs.insert(key, receipt.clone());
+    WAKE.notify_all();
     Ok(receipt)
 }
 fn acknowledge(s: &mut Session, v: &Value) -> Result<Value> {
@@ -241,6 +269,7 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
         match (cx.method.clone(), cx.path) {
             (Method::Get, "/api/canvas") => {
                 let mut out = status(s);
+                out["chat"] = json!(s.chat);
                 let after = cx.query.text("after").parse::<u64>().unwrap_or(0);
                 out["events"] = json!(s.events.iter().filter(|e| e["seq"].as_u64().is_some_and(|n| n > after)).collect::<Vec<_>>());
                 let gap = s.events.front().is_some_and(|e| e["seq"].as_u64().unwrap_or(0) > after + 1);
@@ -255,6 +284,7 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
                 Ok(out)
             }
             (Method::Post, "/api/canvas/command") => enqueue(s, &who, &v),
+            (Method::Post, "/api/canvas/chat") => chat(s, &who, &v),
             (Method::Get, "/api/canvas/result") => {
                 Ok(s.inputs.get(&format!("{who}:{}", cx.query.text("op"))).context("unknown operation")?.clone())
             }
@@ -321,4 +351,43 @@ mod tests {
         s.seen = Instant::now() - LEASE;
         assert!(!alive(&s));
     }
+    #[test]
+    fn chat_attributes_deduplicates_without_editing_the_map() {
+        let mut s = session();
+        let who = s.people[&s.host].id.clone();
+        let snapshot = s.snapshot.clone();
+        let input = json!({"op":"hello","text":"  <img src=x onerror=alert(1)> 🗺️\nhello  ","name":"forged"});
+        let first = chat(&mut s, &who, &input).unwrap();
+        assert_eq!(first, chat(&mut s, &who, &input).unwrap());
+        assert_eq!(first["message"]["name"], "host");
+        assert_eq!(first["changed"], false);
+        assert_eq!(s.chat.len(), 1);
+        assert_eq!(s.snapshot, snapshot);
+        assert_eq!((s.revision, s.next, s.cursor), (0, 0, 0));
+        assert!(s.queue.is_empty());
+    }
+    #[test]
+    fn chat_is_bounded_and_rejects_invalid_messages() {
+        let mut s = session();
+        let who = s.people[&s.host].id.clone();
+        for text in ["".to_string(), "  ".to_string(), "a".repeat(1001), "bad\0text".to_string()] {
+            assert!(chat(&mut s, &who, &json!({"op":"invalid","text":text})).is_err());
+        }
+        for n in 0..110 {
+            chat(&mut s, &who, &json!({"op":n.to_string(),"text":"🌲".repeat(1000)})).unwrap();
+        }
+        assert_eq!(s.chat.len(), 100);
+        assert_eq!(s.chat.front().unwrap()["id"], 11);
+        assert_eq!(s.chat.back().unwrap()["id"], 110);
+        assert!(chat(&mut s, "stranger", &json!({"op":"bad","text":"hello"})).is_err());
+    }
+    #[test]
+    fn chat_history_is_for_joined_contributors_not_session_discovery() {
+        let mut s = session();
+        let who = s.people[&s.host].id.clone();
+        chat(&mut s, &who, &json!({"op":"hello","text":"session conversation"})).unwrap();
+        assert!(status(&s).get("chat").is_none());
+        assert_eq!(s.chat.len(), 1);
+    }
+
 }
