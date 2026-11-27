@@ -4,6 +4,14 @@ The Windows installer puts the Landscaper in for you alone: no administrator, no
 
 ## Install
 
+With winget, in a terminal (PowerShell or Command Prompt):
+
+```powershell
+winget install Plenarius.NWNLandscaper
+```
+
+Or by hand:
+
 1. Download `nwn-landscaper-0.7.0-windows-x86_64-setup.exe` from the
    [releases](https://github.com/plenarius/nwn-landscaper/releases).
 2. Run it. If SmartScreen says it protected your PC, click **More info**, then **Run anyway**.
@@ -34,5 +42,6 @@ A Landscaper you ran from the zip archive before uses the same data folder, so t
   offers **Update to X.Y.Z** with what is new. Click it and say yes: the app downloads the new installer, checks its signature,
   installs it and starts again. Your areas and the data folder stay as they are. An app from 0.7.3 or before doesn't look for
   updates: run the new release's installer yourself once, and it updates itself from then on.
-- **Remove:** uninstall **NWN Landscaper** in Windows' **Settings > Apps**, as any other program. The data folder stays; delete
+- **Remove:** uninstall **NWN Landscaper** in Windows' **Settings > Apps**, as any other program, or
+  `winget uninstall Plenarius.NWNLandscaper`. The data folder stays; delete
   `%LOCALAPPDATA%\landscaper` yourself to remove your areas too.
