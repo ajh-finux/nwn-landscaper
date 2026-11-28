@@ -383,8 +383,12 @@ the fifth and last pictures has the same emitters under a dummy of another name]
 - A day-only kind has its static birth rate on; `night` and `day2night` key it to 0, `day` and `night2day` key it back. A
   night-only kind is the reverse, with its static birth rate 0. As stock tiles: `day` and `night` 0.3 s long, the two transitions
   one frame (0.0333 s), all with a transition time of 0.25 s.
-- Write each animation's whole node tree, as stock tiles do and as tested; a tree of the root, the dummy and the keyed emitters
-  alone wasn't tried.
+- Write the particles' nodes (a light shaft's keyed quads among them) before the tile's meshes, and list each animation's nodes
+  up to the last of them: the tile's meshes, which nothing keys, are left out. The game binds an animation's nodes by part number
+  (their place in the geometry) and drops the keys of one numbered past the animation's node count: with the emitters after the
+  meshes, a tree without the meshes left the light shafts on at night (in game, 2026-11-28); with them first, they switch as with
+  the whole tree. The whole tree, as stock tiles have it, cost each mesh its 512-byte header in every animation, a quarter of the
+  forest showcase's hak.
 - Always-on kinds need no keys (the trial).
 - A kind a script switches for a whole tile is keyed on in `animloop01` and off in `tiledefault`, under the same dummy;
   `SetTileAnimationLoops` then switches it per tile.

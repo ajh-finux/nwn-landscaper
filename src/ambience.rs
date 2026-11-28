@@ -537,8 +537,12 @@ fn keys(tile: &str, baked: &[Baked], pack: &Pack) -> Keys {
     keys
 }
 
-/// The animations of tile `tile` for its baked placements, as ASCII model text to follow its geometry (`model`, its text so far:
-/// each animation lists every node of it). None are needed when nothing is keyed.
+/// The animations of tile `tile` for its baked placements, as ASCII model text to follow its geometry (`model`, its text so far).
+/// Each animation lists the nodes up to the last that isn't a mesh or is keyed: the tile's own meshes, which nothing keys, follow
+/// the particles' nodes, and would each carry their 512-byte header in every animation. The game binds an animation's nodes by
+/// part number (their place in the geometry) and drops the keys of a node numbered past the animation's count, so a list with
+/// gaps fails: with the particles after the meshes, the light shafts stayed on at night (in game, 2026-11-28). None are needed
+/// when nothing is keyed.
 pub fn tile_animations(tile: &str, model: &str, baked: &[Baked], pack: &Pack) -> String {
     let keys = keys(tile, baked, pack);
     if keys.is_empty() {
@@ -554,6 +558,12 @@ pub fn tile_animations(tile: &str, model: &str, baked: &[Baked], pack: &Pack) ->
             let parent = lines.next().and_then(|l| l.strip_prefix("parent ")).unwrap_or("NULL");
             nodes.push((kind.to_string(), name.to_string(), parent.trim().to_string()));
         }
+    }
+    // The nodes up to the last that isn't a mesh or is keyed (a light shaft's quads are).
+    let mesh = |kind: &str| ["trimesh", "danglymesh", "animmesh", "skin", "aabb"].iter().any(|k| kind.eq_ignore_ascii_case(k));
+    let keyed = |name: &str| keys.values().any(|by_node| by_node.contains_key(name));
+    if let Some(last) = nodes.iter().rposition(|(kind, name, _)| !mesh(kind) || keyed(name)) {
+        nodes.truncate(last + 1);
     }
     let mut s = String::new();
     for (anim, length, transtime) in ANIMATIONS {
@@ -736,13 +746,22 @@ mod tests {
 
     /// The text of a small tile model with `baked`'s nodes and animations, as tile.rs writes it.
     fn tile_text(tile: &str, baked: &[Baked], pack: &Pack) -> String {
+        tile_text_with(tile, baked, pack, false)
+    }
+
+    /// [`tile_text`], with the ground mesh before the particles' nodes when `mesh_first`.
+    fn tile_text_with(tile: &str, baked: &[Baked], pack: &Pack, mesh_first: bool) -> String {
         let mut s = format!(
             "newmodel {tile}\nsetsupermodel {tile} NULL\nclassification tile\nsetanimationscale 1\nbeginmodelgeom {tile}\n\
              node dummy {tile}\n  parent NULL\nendnode\nnode light {tile}ml1\n  parent {tile}\n  position 0 0 5\n  radius 14\n  \
-             color 0 0 0\nendnode\nnode trimesh {tile}_gnd\n  parent {tile}\n  bitmap grass\n  verts 3\n    -5 -5 0\n    5 -5 0\n    \
-             5 5 0\n  tverts 3\n    0 0 0\n    1 0 0\n    1 1 0\n  faces 1\n    0 1 2 1 0 1 2 1\nendnode\n"
+             color 0 0 0\nendnode\n"
         );
-        s += &tile_nodes(tile, baked, pack);
+        let ground = format!(
+            "node trimesh {tile}_gnd\n  parent {tile}\n  bitmap grass\n  verts 3\n    -5 -5 0\n    5 -5 0\n    5 5 0\n  tverts 3\n    \
+             0 0 0\n    1 0 0\n    1 1 0\n  faces 1\n    0 1 2 1 0 1 2 1\nendnode\n"
+        );
+        let nodes = tile_nodes(tile, baked, pack);
+        s += &if mesh_first { ground.clone() + &nodes } else { nodes + &ground };
         s += &format!("endmodelgeom {tile}\n");
         let anims = tile_animations(tile, &s, baked, pack);
         s + &anims + &format!("donemodel {tile}\n")
@@ -784,7 +803,14 @@ mod tests {
         for (anim, flies_rate, motes_rate) in [("day", 0.0, 3.0), ("night2day", 0.0, 3.0), ("night", 3.0, 0.0), ("day2night", 3.0, 0.0)] {
             assert_eq!(key(&m, anim, "amb_0202a0_flies", "birthrate"), Some(vec![flies_rate]), "{anim}");
             assert_eq!(key(&m, anim, "amb_0202a1_motes", "birthrate"), Some(vec![motes_rate]), "{anim}");
-            // Every animation lists the whole tree.
+            // Every animation lists the tree but the ground mesh, the model's last node.
+            let listed = &m.animation(anim).unwrap().nodes;
+            assert_eq!(listed.len(), m.nodes.len() - 1, "{anim}");
+            assert!(!listed.iter().any(|n| n.name.eq_ignore_ascii_case("amb_0202_gnd")), "{anim}");
+        }
+        // A mesh before the particles: the whole tree, so each node's part number stays within the animation's count.
+        let m = compiled(&tile_text_with(tile, &list, &pack, true));
+        for anim in ["day", "night", "day2night", "night2day"] {
             assert_eq!(m.animation(anim).unwrap().nodes.len(), m.nodes.len(), "{anim}");
         }
         // Nothing loops here.

@@ -94,6 +94,11 @@ pub(super) fn tile_model(
              fadingLight 1\n  flareradius 0\n  position 0 0 {z}\n  radius 14\n  multiplier 1\n  color 0 0 0\nendnode"
         );
     }
+    // Particles: under the tile's `<name>a` dummy, keyed in its animations (`ambience`). Before the meshes, so the nodes the
+    // animations list are the model's first (`ambience::tile_animations`).
+    if let Some((baked, pack)) = ambience {
+        s.push_str(&ambience::tile_nodes(name, baked, pack));
+    }
     // The tile's (0, 0, 0) in the area, for texture coordinates from area coordinates, so textures run on across tiles.
     let origin = [ox, oy, base];
     // Ground and steep meshes, each with its own material when drawn triplanar (a library texture) or shadowed, and then the tile's
@@ -374,10 +379,6 @@ pub(super) fn tile_model(
     // The halo's ground and trees beyond the area's edge, meeting this tile's outline.
     if let Some(o) = overhang {
         s.push_str(&o.nodes(name, tx, ty, &g, origin));
-    }
-    // Particles: under the tile's `<name>a` dummy, keyed in its animations (`ambience`).
-    if let Some((baked, pack)) = ambience {
-        s.push_str(&ambience::tile_nodes(name, baked, pack));
     }
     let _ = writeln!(
         s,
