@@ -435,8 +435,14 @@ pub(super) fn walkmesh_raw(tx: usize, ty: usize) -> Walk {
     let seams = std::env::var_os("LS_OLD_SEAMS").is_none();
     let max_error = std::env::var("LS_WALK_ERROR").ok().and_then(|v| v.parse().ok()).unwrap_or(WALK_ERROR);
     let mesh = rtin::build(&samples, max_error, seams);
-    let verts: Vec<[f32; 3]> =
-        mesh.verts.iter().map(|&(i, j)| [i as f32 * step - TILE / 2.0, j as f32 * step - TILE / 2.0, heights[j * n + i] - base]).collect();
+    // Heights to the millimetre: the .wok is text, and the digits an f32 prints past that were 14% of the grassland showcase's.
+    // (x and y are multiples of the step already.)
+    let mm = |z: f32| (z * 1000.0).round() / 1000.0;
+    let verts: Vec<[f32; 3]> = mesh
+        .verts
+        .iter()
+        .map(|&(i, j)| [i as f32 * step - TILE / 2.0, j as f32 * step - TILE / 2.0, mm(heights[j * n + i] - base)])
+        .collect();
     let walk_at = |v: u32| {
         let (i, j) = mesh.verts[v as usize];
         walkable[j * n + i]
@@ -569,6 +575,17 @@ mod tests {
         assert!(std::panic::catch_unwind(|| as_export(|| panic!("in an export"))).is_err());
         assert!(!EXPORTING.get());
         assert!(as_export(|| !std::thread::scope(|s| s.spawn(|| EXPORTING.get()).join().unwrap())));
+    }
+
+    #[test]
+    fn walkmesh_heights_are_whole_millimetres() {
+        let w = super::walkmesh_raw(1, 1);
+        for v in &w.verts {
+            let mm = v[2] * 1000.0;
+            assert!((mm - mm.round()).abs() < 0.01, "{v:?}");
+            // (printed as the .wok has it: no more than three decimals)
+            assert!(super::super::num(v[2]).split('.').nth(1).is_none_or(|d| d.len() <= 3), "{}", super::super::num(v[2]));
+        }
     }
 
     #[test]
