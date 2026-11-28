@@ -6,6 +6,14 @@ All notable changes to the Landscaper engine; the editor's are in
 and the editor, or the files it writes. [nwn-bake](https://github.com/plenarius/nwn-bake) has its own changelog. Changes not
 released yet wait in `changelog.d/`, a file each, until the release puts them in its section.
 
+## 0.8.2
+
+- **Released with the editor's 0.8.2**, whose canvas note and browser-page notices no longer promise work that shipped or
+  isn't planned. [TEAM-SERVER.md](docs/TEAM-SERVER.md) no longer says the editor's canvas buttons come next.
+- **The [showcase](docs/showcase.md) says what each area costs to export:** its size in tiles and metres, its hak's size
+  and its baked objects, under each area, so you see the cost before you copy the look. `scripts/measure-showcase.mjs`
+  measures them again after an engine change.
+
 ## 0.8.1
 
 - **Try on dev takes an area of any size.** When the review service refuses a publish only for its size, the check says
