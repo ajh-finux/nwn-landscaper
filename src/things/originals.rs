@@ -480,14 +480,22 @@ mod tests {
         stock.insert(ResKey::parse("placeables", ResType::TWODA).unwrap(), b"2DA V2.0\n\n Label ModelName\n0 Stock plc_stock\n".as_slice());
         stock.insert(ResKey::parse("plc_stock", ResType::MDL).unwrap(), b"".as_slice());
         let mut hak = MemContainer::new();
-        hak.insert(ResKey::parse("placeables", ResType::TWODA).unwrap(), b"2DA V2.0\n\n Label ModelName\n0 Custom hv_custom\n".as_slice());
+        hak.insert(
+            ResKey::parse("placeables", ResType::TWODA).unwrap(),
+            b"2DA V2.0\nDEFAULT: ****\n\n Label ModelName\n90 Stock plc_stock\r\n \t\r\n44 **** ****\n7 Custom hv_custom\n".as_slice(),
+        );
         hak.insert(ResKey::parse("hv_custom", ResType::MDL).unwrap(), b"".as_slice());
         let mut rm = ResMan::new();
         rm.add(priority::KEY, "stock", LayerClass::Key, stock);
-        rm.add(priority::KEY + 100, "import hak", LayerClass::Erf, hak);
-        let game = GameData::new(rm, crate::models::game().unwrap().tlk().clone());
+        rm.add(priority::HAK_USER, "import hak", LayerClass::Erf, hak);
+        let mut game = GameData::new(rm, crate::models::game().unwrap().tlk().clone());
+        crate::models::normalize_original_placeables(&mut game);
         let mut instance = placeable(1.0, 2.0, 3.0);
         instance.set("Appearance", Value::Dword(0));
+        assert_eq!(instance_preview(&game, ObjectKind::Placeable, &instance)["model"], "plc_stock");
+        instance.set("Appearance", Value::Dword(1));
+        assert!(instance_preview(&game, ObjectKind::Placeable, &instance)["error"].is_string());
+        instance.set("Appearance", Value::Dword(2));
         assert!(instance.resref("TemplateResRef").is_none());
         assert_eq!(instance_preview(&game, ObjectKind::Placeable, &instance)["model"], "hv_custom");
         let git = {

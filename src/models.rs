@@ -218,6 +218,37 @@ pub fn door_appearances(game: &GameData) -> Result<Vec<serde_json::Value>> {
     Ok(out)
 }
 
+/// NWN:EE skips blank data lines when numbering placeable appearances. The pinned
+/// Moonglow reader counts them as rows. Normalize the winning table once in the
+/// retained import's resource context, shared by original metadata and meshes.
+pub(crate) fn normalize_original_placeables(game: &mut GameData) {
+    use mg_resman::{LayerClass, MemContainer, ResKey, priority};
+    let key = ResKey::parse("placeables", ResType::TWODA).expect("valid resref");
+    let Ok(bytes) = game.resman.get(&key) else { return };
+    let mut lines = bytes.split_inclusive(|&byte| byte == b'\n');
+    let Some(signature) = lines.next().filter(|line| line.trim_ascii() == b"2DA V2.0") else { return };
+    let mut header_len = signature.len();
+    for line in lines.by_ref() {
+        header_len += line.len();
+        let text = line.trim_ascii();
+        if !text.is_empty() && !text.starts_with(b"DEFAULT:") {
+            break;
+        }
+    }
+    if !lines.clone().any(|line| line.trim_ascii().is_empty()) {
+        return;
+    }
+    let mut table = Vec::with_capacity(bytes.len());
+    table.extend_from_slice(&bytes[..header_len]);
+    for line in lines.filter(|line| !line.trim_ascii().is_empty()) {
+        table.extend_from_slice(line);
+    }
+    let mut layer = MemContainer::new();
+    layer.insert(key, table);
+    game.resman.add(priority::TEMP, "original placeable rows", LayerClass::Directory, layer);
+    game.invalidate();
+}
+
 /// Imported instances resolve in their retained module's hak/TLK context, never
 /// through the stock-only appearance catalogue. Cache by workspace AND context.
 pub fn original_game(name: &str) -> Result<Arc<nwn_bake::game::Game>> {
@@ -230,7 +261,9 @@ pub fn original_game(name: &str) -> Result<Arc<nwn_bake::game::Game>> {
         return Ok(game.clone());
     }
     let tlk = original.tlk.map_or(nwn_bake::game::Tlk::None, nwn_bake::game::Tlk::Named);
-    let game = Arc::new(open_game(nwn_bake::game::Haks::List(original.haks), tlk)?);
+    let mut game = open_game(nwn_bake::game::Haks::List(original.haks), tlk)?;
+    normalize_original_placeables(&mut game.data);
+    let game = Arc::new(game);
     games.insert(key, game.clone());
     Ok(game)
 }
