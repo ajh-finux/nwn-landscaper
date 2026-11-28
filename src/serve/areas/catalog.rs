@@ -21,6 +21,12 @@ fn file_digest(path: &std::path::Path) -> Option<String> {
     std::fs::read(path).ok().map(|b| digest(&b))
 }
 
+/// The recorded production resref takes precedence; uploaded modules record
+/// their native resref separately, without claiming a production assignment.
+fn native_area_resref(metadata: &Value) -> Option<&str> {
+    metadata["area"].as_str().filter(|s| !s.is_empty()).or_else(|| metadata["upload"]["area"].as_str().filter(|s| !s.is_empty()))
+}
+
 /// Only retained resources are evidence. The original module revision and
 /// in-game changes are not available from the import record.
 fn native(name: &str) -> Value {
@@ -34,7 +40,7 @@ fn native(name: &str) -> Value {
     }
     json!({
         "sourceTool": "landscaper-import",
-        "areaResref": metadata["area"].as_str().filter(|s| !s.is_empty()),
+        "areaResref": native_area_resref(&metadata),
         "importedAt": metadata["at"].as_u64(),
         "recordSha256": record.as_deref().map(digest),
         "areSha256": are, "gitSha256": git,
@@ -160,6 +166,22 @@ pub(super) fn open(name: &str, scope: &str, revision: &str) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_identity_from_production_and_uploaded_import_records() {
+        for (record, expected) in [
+            (json!({"area":"native_town"}), Some("native_town")),
+            (json!({"area":"","upload":{"file":"example.mod","area":"example_area"}}), Some("example_area")),
+            (json!({"area":"native_town","upload":{"area":"other"}}), Some("native_town")),
+            (json!({"upload":{"area":"native_mine"}}), Some("native_mine")),
+            (json!({"area":"","upload":{"file":"example.mod"}}), None),
+            (json!({"area":"","upload":{"area":""}}), None),
+            (json!({"area":null,"upload":{"area":42}}), None),
+            (json!({}), None),
+        ] {
+            assert_eq!(native_area_resref(&record), expected, "{record}");
+        }
+    }
 
     #[test]
     fn identities_revisions_and_explicit_links() {
