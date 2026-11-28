@@ -181,7 +181,7 @@ next to their areas: `workspaces/<user>/canvases/<name>/`, a header (`canvas.jso
   canvas, in the builder's `nwn/`, as an area's export does, and take turns with the other heavy jobs.
 - **Publish, Package and Try on dev** (`/api/canvas-publish`, `/api/canvas-package`, `/api/canvas-trial`) send the pieces
   together as one `publish-module` request, under the same assignment checks; Publish sends the pieces changed since the last
-  publish unless others are named. The editor's buttons for a canvas come next.
+  publish unless others are named. The editor's Publish dialog for a canvas offers all three.
 
 ## Audit log, hidden mark, notices
 
