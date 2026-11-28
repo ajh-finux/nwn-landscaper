@@ -1331,6 +1331,115 @@ fn a_builder_deletes_only_their_own_areas_and_only_while_they_may_work_on_them()
 }
 
 #[test]
+fn module_catalog_is_scoped_read_only_and_revision_checked() {
+    use serde_json::{Value, json};
+    use sha2::Digest;
+
+    let env = [
+        ("LANDSCAPER_AUTH", "headers"),
+        ("LANDSCAPER_ALLOWED_GROUPS", "*"),
+        ("LANDSCAPER_ADMIN_USERS", "alice"),
+        ("LANDSCAPER_ADMIN_GROUPS", "none"),
+        ("LANDSCAPER_INSECURE", "1"),
+    ];
+    let s = Server::start("module-catalog", &env, true);
+    let who = |user: &'static str| [("Host", "landscaper.test"), ("X-Landscaper", "1"), ("X-Forwarded-User", user)];
+    let bob = who("bob");
+    let ws = s.data().join("workspaces/bob");
+    let areas = ws.join("areas");
+    std::fs::create_dir_all(&areas).unwrap();
+    let town = json!({"name":"town","created":"town-id","tiles":3,"heights":"AAAA","module":"world",
+        "things":[{"kind":"trigger","tag":"exit","fields":{"LinkedTo":"arrive","LinkedToFlags":2}}]});
+    let town_bytes = town.to_string();
+    std::fs::write(areas.join("town.json"), &town_bytes).unwrap();
+    let exports = ws.join("exports");
+    std::fs::create_dir_all(exports.join("town.import")).unwrap();
+    std::fs::write(exports.join("town.import/source.json"), br#"{"area":"native_town","at":1}"#).unwrap();
+    std::fs::write(exports.join("town.import/area.are"), b"retained native ARE").unwrap();
+    std::fs::write(exports.join("town.import/area.git"), b"retained native GIT").unwrap();
+    std::fs::write(
+        s.data().join("assignments.json"),
+        json!([
+            {"user":"bob","area":"native_town","granted_by":"alice","granted_at":1}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        exports.join("mine.json"),
+        json!({"name":"mine","tiles":3,"module":"world",
+        "things":[{"kind":"waypoint","tag":"arrive"}]})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(exports.join("mine.f32"), vec![0u8; 49 * 49 * 4]).unwrap();
+    std::fs::write(exports.join("missing.json"), r#"{"name":"missing","tiles":3,"module":"world"}"#).unwrap();
+    std::fs::create_dir_all(exports.join("denied.import")).unwrap();
+    std::fs::write(exports.join("denied.import/source.json"), br#"{"area":"not_assigned"}"#).unwrap();
+    std::fs::write(areas.join("denied.json"), area_json("denied", 4, None)).unwrap();
+    let alice_areas = s.data().join("workspaces/alice/areas");
+    std::fs::create_dir_all(&alice_areas).unwrap();
+    std::fs::write(alice_areas.join("private.json"), area_json("private", 4, None)).unwrap();
+
+    let get = |path: &str| s.raw("GET", path, &bob, b"");
+    let (status, body) = get("/api/module-catalog");
+    assert_eq!(status, 200, "{body}");
+    let catalog: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(catalog["workspace"], "bob");
+    assert_eq!(catalog["unavailable"], 1);
+    let rows = catalog["areas"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{catalog}");
+    let mine = &rows[0];
+    let town_row = &rows[1];
+    assert_eq!(mine["name"], "mine");
+    assert_eq!(mine["sourceKind"], "export-projection");
+    assert_eq!(mine["workingVersion"], "none");
+    assert_eq!(mine["tags"][0]["tag"], "arrive");
+    assert_eq!(town_row["name"], "town");
+    assert_eq!(town_row["sourceKind"], "saved-project");
+    assert_eq!(town_row["links"][0]["tag"], "arrive");
+    assert_eq!(town_row["nativeSnapshot"]["areaResref"], "native_town");
+    let native_hash: String = sha2::Sha256::digest(b"retained native ARE").iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(town_row["nativeSnapshot"]["areSha256"], native_hash);
+    assert!(town_row["nativeSnapshot"]["moduleSha256"].is_null());
+    assert_eq!(town_row["inGameReconciliation"], "unknown");
+    assert!(town_row["layout"].is_null());
+
+    let target = |name: &str, workspace: &str, revision: &Value| {
+        format!("/api/catalog-area?name={name}&workspace={workspace}&revision={}", revision.as_str().unwrap())
+    };
+    let url = target("town", "bob", &town_row["revision"]);
+    let (status, head, body) = s.exchange("GET", &url, &bob, b"");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, town_bytes);
+    assert_eq!(version_in(&head), town_row["workingVersion"].as_str().unwrap());
+    assert_eq!(get(&target("town", "alice", &town_row["revision"])).0, 403);
+    assert_eq!(get(&target("denied", "bob", &town_row["revision"])).0, 403);
+    assert_eq!(get(&target("missing", "bob", &town_row["revision"])).0, 404);
+    assert_eq!(get(&target("mine", "bob", &mine["revision"])).0, 200);
+    assert_eq!(std::fs::read_to_string(areas.join("town.json")).unwrap(), town_bytes);
+
+    // A new save or a changed retained native resource invalidates the old card.
+    std::fs::write(exports.join("town.import/area.git"), b"changed GIT").unwrap();
+    assert_eq!(get(&url).0, 409);
+    std::fs::write(exports.join("town.import/area.git"), b"retained native GIT").unwrap();
+    std::fs::write(areas.join("town.json"), area_json("town", 8, Some("replacement"))).unwrap();
+    assert_eq!(get(&url).0, 409);
+    std::fs::remove_file(areas.join("town.json")).unwrap();
+    assert_eq!(get(&url).0, 404);
+
+    let mut spoof = bob.to_vec();
+    spoof.push(("Cookie", "ls_as=alice"));
+    let (_, body) = s.raw("GET", "/api/module-catalog", &spoof, b"");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["workspace"], "bob");
+    let mut viewing = who("alice").to_vec();
+    viewing.push(("Cookie", "ls_as=bob"));
+    let (_, body) = s.raw("GET", "/api/module-catalog", &viewing, b"");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["workspace"], "bob");
+    assert_eq!(s.raw("GET", &target("private", "alice", &town_row["revision"]), &viewing, b"").0, 403);
+}
+
+#[test]
 fn shared_canvas_orders_deduplicates_guards_saves_and_reconnects() {
     use serde_json::{Value, json};
     let server = Server::start("shared-canvas", &[], false);
@@ -1347,6 +1456,9 @@ fn shared_canvas_orders_deduplicates_guards_saves_and_reconnects() {
     let (code, guest) = post(&path("/join"), "", json!({"name":"guest"}));
     assert_eq!(code, 200);
     let guest = guest["token"].as_str().unwrap();
+    let catalog_open = json!({"op":"guest-catalog-open","command":{"type":"file","action":"open","name":"mine",
+        "catalog":{"workspace":"local","revision":"stale"}}});
+    assert_eq!(post(&path("/command"), guest, catalog_open).0, 409);
     let message = json!({"op":"chat-retry","text":"Hello from guest"});
     let chat = post(&path("/chat"), guest, message.clone());
     assert_eq!(chat.0, 200);

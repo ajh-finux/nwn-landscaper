@@ -337,7 +337,12 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
                 }
                 Ok(out)
             }
-            (Method::Post, "/api/canvas/command") => enqueue(s, &who, &v),
+            (Method::Post, "/api/canvas/command") => {
+                if !v["command"]["catalog"].is_null() {
+                    ensure!(is_host, "only the host may navigate from the module catalog");
+                }
+                enqueue(s, &who, &v)
+            }
             (Method::Post, "/api/canvas/chat") => chat(s, &who, &v),
             (Method::Post, "/api/canvas/assistant") => {
                 ensure!(s.people[&t].kind == "agent", "only an agent contributor publishes assistant status");

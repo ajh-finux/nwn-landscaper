@@ -14,12 +14,19 @@ use super::query::area_name_ok;
 use super::{Answer, Ask, fail, json_response, read_body, refuse, response_header};
 use crate::workspace::{areas_dir, exports_dir};
 
+mod catalog;
+
 /// Answers the routes of the editor's areas; `None` for any other request.
 pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
     let query = cx.query;
     Some(match (&cx.method, cx.path) {
         // The editor's Open: exported areas, one area to load back, and the entrance doors of a module (for Leads to).
         (Method::Get, "/api/areas") => json_response(200, &list_areas()),
+        (Method::Get, "/api/module-catalog") => {
+            json_response(200, &catalog::list()).with_header(response_header("Cache-Control", "no-store"))
+        }
+        (Method::Get, "/api/catalog-area") => catalog::open(&query.text("name"), &query.text("workspace"), &query.text("revision"))
+            .with_header(response_header("Cache-Control", "no-store")),
         (Method::Post, "/api/save") | (Method::Put, "/api/save") => {
             let name = query.text("name");
             let body = match read_body(cx.req, super::body_max::AREA) {
