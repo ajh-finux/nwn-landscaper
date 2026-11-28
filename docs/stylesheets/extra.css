@@ -32,6 +32,21 @@
     text-align: left;
     max-width: none;
 }
+.showcase-size {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.4rem;
+    margin-top: 0.3rem;
+    font-size: 0.85em;
+    font-style: normal;
+    color: var(--md-default-fg-color--light);
+}
+.showcase-size span {
+    white-space: nowrap;
+}
+.showcase-size span:not(:last-child)::after {
+    content: "\a0·";
+}
 .showcase-actions {
     display: flex;
     font-style: normal;
