@@ -68,9 +68,28 @@ def gallery(entries, up):
                 media = f'<a class="no-lightbox" href="{html.escape(clip)}">{media}</a>'
         else:
             media = '<div class="showcase-empty">Clip to come</div>'
-        caption = f"<figcaption><strong>{title}</strong><br>{text}{actions(e, up)}</figcaption>"
+        # (each part kept whole, so a narrow card breaks the line only between them)
+        size = "".join(f"<span>{html.escape(part)}</span>" for part in size_line(e).split(" · ") if part)
+        size = f'<span class="showcase-size">{size}</span>' if size else ""
+        caption = f"<figcaption><strong>{title}</strong><br>{text}{size}{actions(e, up)}</figcaption>"
         cards.append(f'<figure class="showcase-card">{media}{caption}</figure>')
     return '\n<div class="showcase">\n' + "\n".join(cards) + "\n</div>\n"
+
+
+def size_line(e):
+    """What entry `e` costs to export (scripts/measure-showcase.mjs writes it): tiles and metres, its hak, its baked objects.
+    The editor's File, Open a showcase says the same (its showcase.js, sizeLine); MB are 1024 x 1024 bytes there too."""
+    tiles = e.get("tiles")
+    if not (isinstance(tiles, list) and len(tiles) == 2):
+        return ""
+    x, y = tiles
+    parts = [f"{x} × {y} tiles ({x * 10} × {y * 10} m)"]
+    if e.get("hak_bytes"):
+        mb = e["hak_bytes"] / (1024 * 1024)
+        parts.append(f"{mb:.1f} MB hak" if mb < 10 else f"{int(mb + 0.5)} MB hak")
+    if isinstance(e.get("baked"), int):
+        parts.append(f"{e['baked']:,} baked objects")
+    return " · ".join(parts)
 
 
 def actions(e, up):

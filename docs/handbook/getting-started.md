@@ -46,6 +46,7 @@ Two other ways in:
 **File > Open a showcase** opens a copy of one of the [showcase](../showcase.md)'s finished areas: the forest, swamp, plains,
 lake valley, canyon, mountain pass, dunes or cave descent, to look round and change. The copy is a new area of yours, under the
 showcase's name (`lsforest`) or, when you have an area of that name, the next free one (`lsforest2`); it never replaces an area.
+Each card says what its area costs to export: its size in tiles and metres, its hak's size and its baked objects.
 
 **File > Open** (`O`) opens another of your areas, or imports one: from your module's source, or from a `.mod` or `.erf` you
 upload. An imported area keeps its tileset's own textures, and its placeables, creatures, doors and scripts come with it on
