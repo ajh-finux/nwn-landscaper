@@ -123,7 +123,11 @@ impl Painter {
     /// Whether tile (tx, ty) gets its own baked texture: several textures in it, or an import's picture.
     pub(super) fn baked(&self, tx: usize, ty: usize) -> bool {
         let used = self.tile_materials(tx, ty);
-        used.len() > 1 || used.iter().any(|&m| self.imported(m)) || self.decals.contains_key(&(tx, ty))
+        // A direct single-texture ground mesh can appear as an untextured
+        // square in the NWN client for the cobble palette entry. Baking it
+        // uses the same sampled texture path as adjacent blended paving.
+        used.len() > 1 || used.iter().any(|&m| self.imported(m) || self.hm.palette[m as usize] == "floorCobble")
+            || self.decals.contains_key(&(tx, ty))
     }
 
     /// Palette indices painted in tile (tx, ty), sorted.
