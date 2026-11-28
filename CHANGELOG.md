@@ -6,6 +6,12 @@ All notable changes to the Landscaper engine; the editor's are in
 and the editor, or the files it writes. [nwn-bake](https://github.com/plenarius/nwn-bake) has its own changelog. Changes not
 released yet wait in `changelog.d/`, a file each, until the release puts them in its section.
 
+## 0.8.1
+
+- **Try on dev takes an area of any size.** When the review service refuses a publish only for its size, the check says
+  so (no error), so the Publish dialog can still offer Try on dev. A large trial gets more time to upload: 15 minutes, and a
+  second more per MB. [REVIEW-SERVICE.md](docs/REVIEW-SERVICE.md) describes the `too_large` refusal.
+
 ## 0.8.0
 
 - **An export keeps its baked ground and shadows on disk.** Each tile's baked ground texture and shadow map is kept in the data
