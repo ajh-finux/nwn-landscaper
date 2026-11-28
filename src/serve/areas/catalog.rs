@@ -4,7 +4,7 @@
 //! Read-only projection of the workspace's existing area files. No journal,
 //! import, publication or native-module discovery takes place here.
 use super::{NO_COPY, guard_assignment, imports_in, list_areas, load_area};
-use crate::serve::{Answer, json_response, refuse, response_header};
+use crate::serve::{Answer, refuse, response_header};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
