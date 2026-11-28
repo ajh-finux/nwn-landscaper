@@ -455,10 +455,12 @@ pub(crate) fn post_form(path: &str, (fields, files): &Form, service: &str) -> Re
     let (url, key) = crate::review::config().context("publishing isn't set up on this server (the review service)")?;
     let borrowed: Vec<(&str, &str, &[u8])> = files.iter().map(|(f, n, d)| (f.as_str(), n.as_str(), d.as_slice())).collect();
     let (ctype, body) = multipart(&fields.iter().map(|(k, v)| (*k, v.clone())).collect::<Vec<_>>(), &borrowed);
+    // A trial has no size limit: a second more per MB sent, for the upload and the service putting it on dev.
+    let timeout = std::time::Duration::from_secs(900 + (body.len() >> 20) as u64);
     let r = ureq::post(&format!("{url}{path}"))
         .set("Authorization", &format!("Bearer {key}"))
         .set("Content-Type", &ctype)
-        .timeout(std::time::Duration::from_secs(900))
+        .timeout(timeout)
         .send_bytes(&body);
     match r {
         Ok(r) => Ok(r.into_json()?),
@@ -477,12 +479,25 @@ fn wants_the_files(e: &anyhow::Error) -> bool {
         .is_some_and(|r| r.status == 422 && (r.body["detail"].is_array() || r.detail.contains("tile files are missing")))
 }
 
+/// The service's refusal for size alone (`code` too_large, with `detail`, `size`, `limit` and `unit`): Try on dev takes any size.
+fn too_large(e: &anyhow::Error) -> Option<Value> {
+    e.downcast_ref::<crate::review::Refused>().filter(|r| r.body["code"] == "too_large").map(|r| r.body.clone())
+}
+
 /// Sends a check: the form naming the tile files (`listed`), or to an older review service the one with the files (`full`).
-/// A check that passes packs the zips in the background, for the pull requests or a try on dev that usually follow.
+/// A check that passes packs the zips in the background, for the pull requests or a try on dev that usually follow. One refused
+/// only for its size answers `{plan: null, pr_urls: null, too_large}`: it can't be published, but it can be tried on dev.
 fn send_check(path: &str, listed: &Form, full: impl FnOnce() -> Result<Form>, packs: Vec<Arc<Pack>>) -> Result<Value> {
     let r = match post_form(path, listed, "the publishing service") {
-        Err(e) if wants_the_files(&e) => send(path, &full()?),
-        r => send_result(r),
+        Err(e) if wants_the_files(&e) => post_form(path, &full()?, "the publishing service"),
+        r => r,
+    };
+    let r = match r {
+        Err(e) => match too_large(&e) {
+            Some(why) => Ok(json!({ "plan": null, "pr_urls": null, "too_large": why })),
+            None => send_result(Err(e)),
+        },
+        ok => ok,
     };
     if r.is_ok() {
         std::thread::spawn(move || packs.iter().for_each(|p| drop(p.zip())));
@@ -877,6 +892,16 @@ mod tests {
         assert!(wants_the_files(&refused(422, json!("bay1: the area files or the tile files are missing"))));
         assert!(!wants_the_files(&refused(422, json!("bay1.mdl already exists in nwn-haks (tilesets/x) with different content"))));
         assert!(!wants_the_files(&refused(502, json!("can't list nwn-haks"))));
+    }
+
+    #[test]
+    fn a_refusal_for_size_alone_can_still_be_tried_on_dev() {
+        let body = json!({ "detail": "lsforest: the tile files are 476 MB, more than the 200 MB a publish takes", "code": "too_large",
+                           "size": 499_122_176, "limit": 209_715_200, "unit": "bytes" });
+        let e = anyhow::Error::from(crate::review::Refused::of(422, body.clone()));
+        assert_eq!(too_large(&e), Some(body));
+        assert_eq!(too_large(&anyhow::Error::from(crate::review::Refused::of(422, json!({ "detail": "bad area name" })))), None);
+        assert_eq!(too_large(&anyhow::anyhow!("the publishing service didn't answer")), None);
     }
 
     #[test]

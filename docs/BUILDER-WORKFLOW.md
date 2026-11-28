@@ -169,7 +169,8 @@ A transition needs both ends, and the existing end is a rework of an existing ar
 
 Open the exported module in the toolset or the game. With a review service that runs a dev server, **Try on dev** in the
 Publish dialog puts the area, or its whole module, on dev with no restart; walk in with `;forge <area>`. New scripts can't be
-tried on dev: they go through Publish.
+tried on dev: they go through Publish. Try on dev takes an area of any size, even one too large to publish, so you can walk a
+big area and check its frame rate before you cut it down.
 
 ## Handing over
 

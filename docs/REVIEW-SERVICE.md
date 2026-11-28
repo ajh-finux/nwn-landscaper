@@ -141,10 +141,12 @@ Pictures of the module's own creatures and items, for a service that can draw th
 For a service whose dev game server can take a builder's areas and tile files with no restart. The editor's Publish dialog shows
 **Try on dev** when `GET /api/v1/dev/trial` answers (and not when it answers `503` with `"available": false`: trials are off). One
 trial per builder; a new one replaces their last. New scripts and `.2da` files need a restart, so a service may refuse them
-here: they go through Publish. Refusals are a `detail` sentence, which the editor shows as it is.
+here: they go through Publish. Refusals are a `detail` sentence, which the editor shows as it is. A trial should take an area
+of any size, even one too large to publish: it is how a builder tries a big area before cutting it down.
 
-- **`POST /api/v1/dev/trial`** (*15 min*): the `publish-module` form below, without `dry_run`, for the area or its whole module
-  (always with `library_files`: without the shared texture library the floors show magenta). The answer, shown to the builder:
+- **`POST /api/v1/dev/trial`** (*15 min, and a second more per MB sent*): the `publish-module` form below, without `dry_run`,
+  for the area or its whole module (always with `library_files`: without the shared texture library the floors show
+  magenta). The answer, shown to the builder:
 
   ```json
   { "user": "alice", "revs": { "bay1": 4 }, "reconnect": true,
@@ -163,15 +165,25 @@ here: they go through Publish. Refusals are a `detail` sentence, which the edito
 
 ## Publishing
 
-`POST`, `multipart/form-data`, 15 minutes. With `dry_run` true the service only checks what it was sent and says what the pull
-requests would hold; the editor shows that before the builder confirms, then sends the same with `dry_run` false. The service opens
-the pull requests; the Landscaper never merges anything. Each zip holds files at the paths they go to.
+`POST`, `multipart/form-data`, 15 minutes and a second more per MB sent. With `dry_run` true the service only checks what it was
+sent and says what the pull requests would hold; the editor shows that before the builder confirms, then sends the same with
+`dry_run` false. The service opens the pull requests; the Landscaper never merges anything. Each zip holds files at the paths they
+go to.
 
 A dry run names the tile, library and skies files instead of sending them: `hak_manifest` (`tiles.json`), `library_manifest`
 (`library.json`) and `skies_manifest` (`skies.json`) in place of `hak_files`, `library_files` and `skies_files`, each a JSON
 object `{ "<file>": ["<git blob id>", <size>] }`, so the service can compare them with the files the module's haks already have. A
 service that wants the files themselves answers 422 to a form without `hak_files` (FastAPI's own refusal does), and the team
 server sends the check again with the zips. A real publish always sends the zips.
+
+A service may limit what a publish takes (its size, its number of files or areas). A refusal for that alone is `422` with
+`"code": "too_large"` beside the `detail` sentence (`size`, `limit` and `unit` (`bytes`, `files` or `areas`) may come with
+it): the editor then says the area is too large to publish and still offers **Try on dev**, which has no such limit.
+
+```json
+{ "detail": "bay1: the tile files are 476 MB, more than the 200 MB a publish takes", "code": "too_large",
+  "size": 499122176, "limit": 209715200, "unit": "bytes" }
+```
 
 ### `POST /api/v1/areas/publish`
 
