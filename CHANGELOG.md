@@ -6,6 +6,86 @@ All notable changes to the Landscaper engine; the editor's are in
 and the editor, or the files it writes. [nwn-bake](https://github.com/plenarius/nwn-bake) has its own changelog. Changes not
 released yet wait in `changelog.d/`, a file each, until the release puts them in its section.
 
+## 0.8.0
+
+- **An export keeps its baked ground and shadows on disk.** Each tile's baked ground texture and shadow map is kept in the data
+  folder's `cache` folder, named by a digest of everything it is made from and of the program's own source, so the command line,
+  a restarted `landscaper serve` and the browser page reuse them. Exporting the forest showcase again took 3 min 5 s instead of
+  6 min 53 s (408 s of CPU instead of 1,611 s, on 6 threads) and wrote the same hak; its 256 ground textures and shadow maps
+  take 62 MB. The cache keeps up to 1 GB of ground and 128 MB of shadows (96 MB and 16 MB in the browser), and removes a file
+  unused for 30 days. A shadow's key now holds its objects' models and how their textures let light through, so a hak's changed
+  model is drawn again.
+- **A canvas exports as one module, an area a piece** (`POST /api/canvas-export`, `landscaper canvas-export`): each piece is cut
+  out with 5 tiles of its neighbours' ground round it, its share of the water, and what stands in it; a trigger or a cave
+  across a cut is refused by name. Crossings are made along every cut where open ground meets open ground: a transition
+  trigger each way, at most 2 tiles long, leading to a waypoint 4 m into the next piece, tagged by its place on the canvas.
+  See [the design](docs/DESIGN-canvas-cut.md), step 4.
+- **The canvas route check** (`POST /api/canvas-check`) checks each piece, then walks the crossings between them: pieces no
+  crossing leads into, pieces a player can't reach from the start piece, and arrivals no route leads on from.
+- **Every route check now routes between waypoints, transitions and cave entrances** too, beside its random pairs: the report's
+  `fixed` lists them and which pairs a player can walk between.
+- **The edge scenery's first ring is as sharp as the area's tiles:** the halo tiles touching an area are baked at its own size
+  (512 px), so where a player stands at the edge (a canvas's cut, or a single area's band) the ground past it no longer
+  turns soft. The rest of the halo stays at 128 px.
+- **A canvas made from an area exports that area back.** A canvas header may name `tagPrefix`, what every tag the engine gives
+  in its pieces starts with (else the canvas's name), so a canvas made from an area keeps that area's door, object and
+  transition tags. A piece carries its own `originals` (an imported area's own objects, as changed), and what stands in a
+  piece is moved into its metres in double precision, to the nanometre, so a piece that is a whole area gives back its
+  numbers. Exporting the lsplains showcase as itself and as the only piece of a canvas made from it gives the same report,
+  heights, paint, water, objects and area header. See [the handbook's page](docs/handbook/canvases.md).
+- **Canvases in the docs:** [a handbook page](docs/handbook/canvases.md) for making, sculpting, cutting and exporting a
+  canvas (the editor's draft from Pieces mode, moved here), and
+  canvases in [the builder's path](docs/BUILDER-WORKFLOW.md) and [the team server](docs/TEAM-SERVER.md).
+- **A canvas piece's own settings are merged over the canvas's** on export, instead of replacing them: a piece given its own
+  name in the game keeps the canvas's scripts and the rest of its settings.
+- **Which canvas pieces changed since the last publish, and why** (`GET /api/canvas-changes`): each piece's own ground, what
+  stands in it, its edge (a neighbour's ground or objects showing in its halo, with that neighbour named), its crossings, its
+  settings, or a corner that moved; new pieces, renamed ones and pieces no longer on the canvas. Pieces whose export is older
+  than the canvas are marked, so the editor can say "export again" first. See [the design](docs/DESIGN-canvas-cut.md), step 7.
+- **A canvas publishes as one review request** (`POST /api/canvas-publish`): the changed pieces by default, or those named,
+  through the review service's `publish-module`. What was sent is recorded with the canvas, so the next publish knows what
+  changed. A neighbour whose crossings with the sent pieces aren't live yet is named.
+- **Package and Try on dev take a canvas** (`/api/canvas-package`, `/api/canvas-package-download`, `POST /api/canvas-trial`):
+  every piece by default, together, so their crossings lead to each other's waypoints.
+- **Exporting some pieces of a canvas** checks that the neighbours they cross into were exported with the same crossings, and
+  names the ones to export first (409 with `exportFirst`) instead of leaving a crossing that leads nowhere. Its route check
+  no longer says a piece has no way in when the pieces leading into it weren't part of that export.
+- **A canvas exports as an export job** (`POST /api/canvas-export/job`), followed like an area's (`GET /api/export/job`,
+  cancel with `/api/export/job/cancel`): the job's `area` says which piece is under way ("rivl02 (piece 2 of 3)"), and its
+  progress is that piece's.
+- **The showcase areas come with the editor.** Every package of the editor (the app, the program alone, the self-host image,
+  the forge and the page in the browser) carries the eight showcase areas and their stills in its `showcase/` folder, for the
+  editor's **File → Open a showcase**. `scripts/pack-showcase.sh` copies them from `docs/assets/showcase`, still their only
+  copy, and `scripts/check-editor-files.py` fails a package without them; `landscaper serve` run from the source serves that
+  folder itself. The showcase's list moved from `docs/showcase.yml` to `docs/assets/showcase/index.json`, which the handbook's
+  showcase page and the editor both read.
+- **An export says how long it will take, and how far it is.** The editor's export runs as a job (`/api/export/job`) that
+  reports its step, its tiles done out of the total, and the time left. It estimates the time before the tiles start, from the
+  tiles whose ground and shadows the cache already holds, the placed objects' triangles and the threads, at the speed this
+  machine measured on its last export (`export-speed.json` in the data folder). The time left is worked out again as each tile
+  finishes. Cancelling stops at the next tile and leaves the last export as it was. Exporting lsforest from nothing on 8
+  threads took 113 s against 90 s estimated at the start (at lsplains' speed) and 110 s at half the tiles; again, 52 s against
+  51 s. The plain `/api/export` is as before; the browser page's engine prints its progress as `LS_PROGRESS` lines.
+- **The handbook's Canvases page covers exporting and publishing a canvas** from the editor: the export's progress, the
+  Publish dialog's ticks, "export again first", the check before sending, and Package and Try on dev.
+- **Baked objects' corners are written once a place.** A tile's copied trees and ferns had a vertex for every corner of every
+  triangle; corners at the same place with the same texture coordinates are now one vertex. Writing and compiling the forest
+  showcase's tile models took 63 s of thread time instead of 92 to 105 s. The models draw the same and the hak is the same size.
+- **Preset skies 1.0.2 downloads in 26 MB instead of 62 MB:** a pack's zip now compresses its DDS pictures too, which still
+  shrink by more than half. The same skies and files as 1.0.1.
+- **The browser page serves the game's TGA textures compressed,** as `<name>.tga.bin`, to an editor that asks for them so.
+- **Baked objects shade as their models do.** A tree, fern or rock baked into the tiles kept only its triangles and was lit flat,
+  one normal a face; it now keeps its model's own normals, cut and clipped with it, so it shades as the model placed on its own
+  does. Corners that share a place, texture coordinates and normal are one vertex: the forest showcase's tile 0000 has 37,797
+  vertices instead of 140,963, and its hak is 465 MB instead of 660 MB. Imported things, which carry no normals, stay flat.
+- **Soft paint's weights (stage 2).** An area may carry a second texture and its weight for each sample (`blend`: two bytes a
+  sample, in the area file, the export's body, the exported header and canvas blocks). Where a sample has one, the bake draws
+  the edge where the weights are half and half, on the brush's own line, in place of the smoothed paint; elsewhere it is as
+  before, and an area without weights exports byte for byte as before. An engine older than this ignores the layer in areas and
+  exports (a canvas block holding one is refused as damaged by it). See [the design](docs/DESIGN-soft-paint.md).
+- **A texture's `edge` may be `soft`:** where it meets another texture the two blend by their weights, as wide as the brush
+  faded. Where two styles meet the softer wins: soft, then broken, then crisp.
+
 ## 0.7.4
 
 - **The app updates itself.** At start it looks for a newer release; when there is one, the editor's version menu offers
