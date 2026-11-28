@@ -99,3 +99,6 @@ The page needs no header that GitHub Pages can't send. It runs the engine on one
 are the site's own files, and Pages serves the engine as `application/wasm`. The page is about 14 MB, and about 210 MB with
 the stock placeables (1,268 models and 579 textures in 2,841 files, the largest 3 MB), under Pages' 1 GB; a visit fetches only
 the models it uses. [DESIGN-web-demo.md](../DESIGN-web-demo.md) has the rest: how the page runs the engine, and what was measured.
+
+The site (this handbook and the page) counts visits with Cloudflare Web Analytics, which sets no cookies and keeps nothing
+that identifies a visitor. The editor in the app and on a team server counts nothing.

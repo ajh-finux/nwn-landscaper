@@ -127,6 +127,11 @@ else
 fi
 
 # The engine's licence and what else is built into it (the zip's README), beside it: the page hands the engine out.
+# The published site's visitor count (SITE_BEACON_TOKEN, Cloudflare Web Analytics' public site token).
+if [[ "${SITE_BEACON_TOKEN:-}" =~ ^[0-9a-f]{32}$ ]]; then
+    python3 scripts/try-beacon.py "$out/index.html" "$SITE_BEACON_TOKEN"
+    echo "the visitor count: Cloudflare Web Analytics' beacon"
+fi
 cp "$work/landscaper-wasm/LICENSE" "$out/try/LICENSE-engine.txt"
 cp "$work/landscaper-wasm/README.md" "$out/try/NOTICE-engine.md"
 

@@ -6,10 +6,10 @@ name: docs
 on:
   pull_request:
     branches: [master]
-    paths: [docs/**, mkdocs.yml, requirements-docs.txt, scripts/mkdocs_hooks.py, scripts/try-page.sh, scripts/pack-showcase.sh, packs/demo/**, .github/workflows/docs.yml]
+    paths: [docs/**, mkdocs.yml, requirements-docs.txt, scripts/mkdocs_hooks.py, scripts/try-page.sh, scripts/try-beacon.py, scripts/pack-showcase.sh, packs/demo/**, .github/workflows/docs.yml]
   push:
     branches: [master]
-    paths: [docs/**, mkdocs.yml, requirements-docs.txt, scripts/mkdocs_hooks.py, scripts/try-page.sh, scripts/pack-showcase.sh, packs/demo/**, .github/workflows/docs.yml]
+    paths: [docs/**, mkdocs.yml, requirements-docs.txt, scripts/mkdocs_hooks.py, scripts/try-page.sh, scripts/try-beacon.py, scripts/pack-showcase.sh, packs/demo/**, .github/workflows/docs.yml]
   # A published release brings a new landscaper-wasm.zip for /try/. Its Release run ends while the release is still a draft,
   # which /try/ can't see, so publishing it starts a build of master (the job "republish", below).
   release:
@@ -39,6 +39,9 @@ jobs:
   build:
     if: github.event_name != 'release'
     runs-on: ubuntu-latest
+    env:
+      # Cloudflare Web Analytics (no cookies): its site token is public, in every page. Unset, the site counts nothing.
+      SITE_BEACON_TOKEN: 317f625020d4414abaf78d7601389abb # gitleaks:allow (public: every page carries it)
     # (Until a release has landscaper-wasm.zip, /try/ builds the engine: about 5 minutes.)
     timeout-minutes: 30
     steps:
