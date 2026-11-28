@@ -44,6 +44,9 @@ pub const SWITCHES: &[(&str, &str, Effect)] = {
         ("LS_NO_SURFACES", "walkmesh surfaces as grass and non-walkable only, not the painted surfaces", X),
         // The tiles' files.
         ("LS_BAKE", "pixels a side of each tile's baked texture (a power of two; default 512)", X),
+        ("LS_FULL_GROUND", "each tile's ground as the whole 0.5 m grid, not simplified where it is plain", X),
+        ("LS_GROUND_HEIGHT", "how far the simplified ground may stray from the grid, in metres (default 0.01)", X),
+        ("LS_GROUND_ANGLE", "how far the simplified ground's normals may turn from the grid's, in degrees (default 1)", X),
         ("LS_SHADOW", "how dark baked shadows are, 0 to 1, over the editor's setting", X),
         ("LS_SHADOW_DEBUG", "`half` or `corner`: test patterns in the shadow maps, to see how the game lays them", X),
         ("LS_MINIMAP", "`terrain`: the minimaps from the terrain alone, not the area drawn from above with what stands on it", X),

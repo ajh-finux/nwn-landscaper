@@ -24,6 +24,7 @@ mod overhang;
 mod painter;
 mod plan;
 mod progress;
+mod simplify;
 mod soft;
 mod split;
 mod terrain;
@@ -34,7 +35,10 @@ pub(crate) use self::analyse::{START, check, describe, export, long_note, routes
 pub(crate) use self::entrance::{DOOR_MARK, door_mark};
 pub(crate) use self::generate::{generate, module_haks, our_haks};
 pub(crate) use self::install::Before;
-use self::mdl::{Grid, Mapping, aabb_body, grid, normal_z, num, terrain_mesh, trimesh, trimesh_full, trimesh_listed, trimesh_with};
+use self::mdl::{
+    Grid, Mapping, aabb_body, face_normal, grid, ground_blend, normal_z, num, terrain_mesh, trimesh, trimesh_full, trimesh_listed,
+    trimesh_with,
+};
 use self::painter::{
     MINIMAP, Painter, SHADOW_MAP_FINE, bake_size, entrance_rock, minimap, mtr_name, shadow_kept, shadow_map, shadow_name, shadow_strength,
     tile_mtr,

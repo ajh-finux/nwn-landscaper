@@ -285,6 +285,11 @@ pub(super) fn terrain_mesh(
     );
 }
 
+/// Walkable ground's triplanar blend normal at area point `a`, as [`terrain_mesh`] gives a ground mesh's vertices.
+pub(super) fn ground_blend(a: [f32; 3]) -> [f32; 3] {
+    triplanar::blend_normal(height, a[0], a[1], BLEND_STEP, false)
+}
+
 /// How far each way the blend normal's slopes reach (m): a heightmap sample's spacing.
 const BLEND_STEP: f32 = 0.625;
 
@@ -313,7 +318,7 @@ fn used(g: &Grid, faces: &[[u32; 3]]) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
 }
 
 /// A triangle's normal (not unit), counter-clockwise.
-fn face_normal([a, b, c]: [[f32; 3]; 3]) -> [f32; 3] {
+pub(super) fn face_normal([a, b, c]: [[f32; 3]; 3]) -> [f32; 3] {
     let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
     [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]

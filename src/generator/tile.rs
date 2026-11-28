@@ -7,14 +7,14 @@ use std::fmt::Write as _;
 
 use mg_mdl::{Face, Mesh};
 
-use super::overhang;
 use super::{
     ENTRANCE_DARK, Grid, MAT_DEEP_WATER, MAT_GRASS, MAT_NONWALK, MAT_WATER, Mapping, Painter, RENDER_STEP, TILE, TRANSITION, VOID_BELOW,
-    WALKABLE_NZ, WATER_METRES, Walk, aabb_body, baked_name, edge, entrance, entrance_rock, grid, height, minimap_name, mtr_name, normal_z,
-    num, render_point, shadow_name, split, terrain_mesh, tile_level, tile_mtr, tile_name, tiles_x, tiles_y, tileset_name, trimesh,
-    trimesh_full, trimesh_listed, trimesh_with,
+    WALKABLE_NZ, WATER_METRES, Walk, aabb_body, baked_name, edge, entrance, entrance_rock, face_normal, grid, ground_blend, ground_normal,
+    height, minimap_name, mtr_name, normal_z, num, render_point, shadow_name, split, terrain_mesh, tile_level, tile_mtr, tile_name,
+    tiles_x, tiles_y, tileset_name, trimesh, trimesh_full, trimesh_listed, trimesh_with,
 };
-use crate::{ambience, heightmap, objects, paint, shared};
+use super::{overhang, simplify};
+use crate::{ambience, heightmap, objects, paint, shared, triplanar};
 
 /// How high a tile's two main lights hang over its highest ground (m), as the stock tiles' do over theirs.
 const LIGHT_HEIGHT: f32 = 5.0;
@@ -107,22 +107,42 @@ pub(super) fn tile_model(
     let on_picture = |v: [f32; 3]| super::painter::picture_uv(square(v));
     // With the game's grass on, each walkable face's surface as its material: the client grows grass on the grass ones.
     let grass = grass().is_some();
+    let surface = |c: [[f32; 3]; 3]| -> u32 {
+        let (x, y) = ((c[0][0] + c[1][0] + c[2][0]) / 3.0 + ox, (c[0][1] + c[1][1] + c[2][1]) / 3.0 + oy);
+        if hm.as_ref().is_some_and(|h| h.water_at(x, y).is_some()) {
+            MAT_WATER
+        } else {
+            painter.map_or(MAT_GRASS, |p| p.textures[p.nearest(x, y) as usize].surface)
+        }
+    };
     let surfaces = |faces: &[[u32; 3]]| -> Vec<u32> {
         if !grass {
             return Vec::new();
         }
-        faces
-            .iter()
-            .map(|f| {
-                let c = f.map(|v| g.verts[v as usize]);
-                let (x, y) = ((c[0][0] + c[1][0] + c[2][0]) / 3.0 + ox, (c[0][1] + c[1][1] + c[2][1]) / 3.0 + oy);
-                if hm.as_ref().is_some_and(|h| h.water_at(x, y).is_some()) {
-                    MAT_WATER
-                } else {
-                    painter.map_or(MAT_GRASS, |p| p.textures[p.nearest(x, y) as usize].surface)
-                }
-            })
-            .collect()
+        faces.iter().map(|f| surface(f.map(|v| g.verts[v as usize]))).collect()
+    };
+    // The ground with fewer faces where it is plain (simplify.rs; LS_FULL_GROUND: the whole grid, to compare).
+    let ground = if std::env::var_os("LS_FULL_GROUND").is_some() {
+        ground
+    } else {
+        // (drawn triplanar: a library texture alone on the tile, as the match below picks it)
+        let boxed = painter.is_some_and(|p| !p.baked(tx, ty) && p.tile_materials(tx, ty).len() == 1);
+        let area = |v: [f32; 3]| [v[0] + ox, v[1] + oy, v[2] + base];
+        let key = |c: [[f32; 3]; 3]| {
+            let side = if boxed { triplanar::box_projection(face_normal(c)) as u32 } else { 0 };
+            let surface = if grass { surface(c) } else { 0 };
+            (side << 16) | surface
+        };
+        let normal = |v: [f32; 3]| ground_normal(v[0] + ox, v[1] + oy);
+        let blend = |v: [f32; 3]| ground_blend(area(v));
+        let look = simplify::Look {
+            cells: (TILE / RENDER_STEP).round() as usize,
+            step: RENDER_STEP,
+            normal: &normal,
+            blend: if boxed { Some(&blend) } else { None },
+            key: &key,
+        };
+        simplify::ground(&g, &ground, &look)
     };
     let mut lit = |s: &mut String, node: String, bitmap: &str, faces: &[[u32; 3]], mapping: Mapping<'_>, ground: bool| {
         if faces.is_empty() {

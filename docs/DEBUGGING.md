@@ -45,6 +45,9 @@ A switch is on when it is set to anything (`LS_TIMING=1`); one that takes a valu
 | Switch | What it does | Export |
 |---|---|---|
 | `LS_BAKE` | Pixels a side of each tile's baked texture (a power of two; default 512) | *differs* |
+| `LS_FULL_GROUND` | Each tile's ground as the whole 0.5 m grid, not simplified where it is plain | *differs* |
+| `LS_GROUND_HEIGHT` | How far the simplified ground may stray from the grid, in metres (default 0.01) | *differs* |
+| `LS_GROUND_ANGLE` | How far the simplified ground's normals may turn from the grid's, in degrees (default 1) | *differs* |
 | `LS_SHADOW` | How dark baked shadows are, 0 to 1, over the editor's setting | *differs* |
 | `LS_SHADOW_DEBUG` | `half` or `corner`: test patterns in the shadow maps, to see how the game lays them | *differs* |
 | `LS_MINIMAP` | `terrain`: the minimaps from the terrain alone, not the area drawn from above with what stands on it | *differs* |
