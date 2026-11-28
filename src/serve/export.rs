@@ -264,7 +264,7 @@ pub(super) fn export_request(query: &str, body: &[u8], check: bool) -> Result<se
         header["objects"] = objects.clone();
     }
     // The things the editor placed (creatures, triggers...) and the area's own settings.
-    for key in ["things", "settings", "originals"] {
+    for key in ["things", "settings", "originals", "groups", "editorThings", "paintCurves", "nextObjectId", "nextThingId", "created"] {
         if let Some(v) = extra.get(key).filter(|v| !v.is_null()) {
             header[key] = v.clone();
         }

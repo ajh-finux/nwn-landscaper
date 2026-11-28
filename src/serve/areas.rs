@@ -42,7 +42,7 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
         }
         (Method::Post, "/api/copy") => {
             let _job = super::job();
-            match copy_area(&query.text("source"), &query.text("name")) {
+            match copy_area(&query.text("source"), &query.text("name"), false) {
                 Ok(value) => json_response(200, &value),
                 Err(e) => fail(409, &e),
             }
@@ -305,7 +305,7 @@ pub(super) const NO_COPY: &str = "none";
 /// Copies a saved working map and its complete import context under a fresh
 /// identity. No overwrite or source write; publish only after every resource was
 /// copied. The same destination lock as save closes the name-check/write race.
-fn copy_area(source: &str, name: &str) -> Result<serde_json::Value> {
+pub(super) fn copy_area(source: &str, name: &str, exported: bool) -> Result<serde_json::Value> {
     anyhow::ensure!(area_name_ok(source) && area_name_ok(name) && source != name, "invalid copy names");
     guard_assignment(source, &[])?;
     guard_new_name(name)?;
@@ -313,8 +313,12 @@ fn copy_area(source: &str, name: &str) -> Result<serde_json::Value> {
     let lock = area_lock(&path);
     let _turn = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     anyhow::ensure!(!area_exists(name), "destination already exists");
-    let (bytes, _) = load_area(source)?;
-    let mut value: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let mut value: serde_json::Value = if exported {
+        load_export_at(&exports_dir(), source, true)?
+    } else {
+        let (bytes, _) = load_area(source)?;
+        serde_json::from_slice(&bytes)?
+    };
     value["name"] = name.into();
     if value["module"] == source {
         value["module"] = name.into();
@@ -689,7 +693,6 @@ fn list_areas() -> serde_json::Value {
 /// An area as the editor keeps one (Area.toJSON), as JSON: its saved working copy as it was saved, else its last export (header,
 /// heights and paint in base64). With the working copy's [`version`] ([`NO_COPY`] for an export).
 fn load_area(name: &str) -> Result<(Vec<u8>, String)> {
-    use base64::Engine;
     anyhow::ensure!(area_name_ok(name), "bad area name");
     // The editor's working copy (sent as it is, once it is known to be JSON), else the last export.
     if let Ok(saved) = std::fs::read(areas_dir().join(format!("{name}.json"))) {
@@ -697,9 +700,17 @@ fn load_area(name: &str) -> Result<(Vec<u8>, String)> {
         let version = version(Some(&saved));
         return Ok((saved, version));
     }
-    let dir = exports_dir();
+    let h = load_export_at(&exports_dir(), name, false)?;
+    Ok((serde_json::to_vec(&h)?, NO_COPY.to_string()))
+}
+
+// An explicit editor export import uses its exported revision, not the working copy.
+fn load_export_at(dir: &std::path::Path, name: &str, require_export: bool) -> Result<serde_json::Value> {
+    use base64::Engine;
+    anyhow::ensure!(area_name_ok(name), "bad area name");
     let mut h: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{name}.json"))).context("no such exported area")?)?;
+    anyhow::ensure!(!require_export || h["imported"].as_bool() != Some(true), "source is not an editor export");
     let b64 = base64::engine::general_purpose::STANDARD;
     h["heights"] = b64.encode(std::fs::read(dir.join(format!("{name}.f32")))?).into();
     if let Ok(m) = std::fs::read(dir.join(format!("{name}.materials"))) {
@@ -708,7 +719,10 @@ fn load_area(name: &str) -> Result<(Vec<u8>, String)> {
     if h["palette"].is_null() {
         h["palette"] = serde_json::json!(["grassMedium"]);
     }
-    Ok((serde_json::to_vec(&h)?, NO_COPY.to_string()))
+    if let Some(things) = h.get("editorThings").filter(|v| v.is_array()).cloned() {
+        h["things"] = things;
+    }
+    Ok(h)
 }
 
 /// The tags of the waypoints and doors placed in the editor's areas of `module`: [{ tag, area, kind }].
@@ -785,6 +799,33 @@ mod tests {
 #[cfg(test)]
 mod copy_tests {
     use super::*;
+    #[test]
+    fn editor_export_reimport_retains_groups_ids_roads_and_editor_things() {
+        let dir = std::env::temp_dir().join(format!("ls-group-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let groups = serde_json::json!([{"id":"house","name":"House","members":["object:7","thing:8","original:WaypointList:2:return"]}]);
+        let things = serde_json::json!([{"id":8,"kind":"door","label":"Exterior door","fields":{"LinkedTo":"inside","LinkedToFlags":2}}]);
+        let roads = serde_json::json!([{"id":"road-a","anchors":[{"x":1,"y":2}]}]);
+        let header = serde_json::json!({"name":"house","tiles":3,"groups":groups,"objects":[{"id":7,"model":"building"}],"things":[{"id":8}],"editorThings":things,"paintCurves":roads,"nextObjectId":20,"nextThingId":30,"originals":{"removed":[],"moved":{},"edited":{}}});
+        std::fs::write(dir.join("house.json"), serde_json::to_vec(&header).unwrap()).unwrap();
+        std::fs::write(dir.join("house.f32"), [0_u8; 16]).unwrap();
+        std::fs::write(dir.join("house.materials"), [0_u8; 4]).unwrap();
+        let restored = load_export_at(&dir, "house", true).unwrap();
+        assert_eq!(restored["groups"], groups);
+        assert_eq!(restored["things"], things);
+        assert_eq!(restored["paintCurves"], roads);
+        assert_eq!(restored["nextObjectId"], 20);
+        assert_eq!(restored["nextThingId"], 30);
+        assert_eq!(restored["originals"], header["originals"]);
+        assert!(restored["heights"].is_string());
+        let mut old = header;
+        old.as_object_mut().unwrap().remove("groups");
+        old["imported"] = true.into();
+        std::fs::write(dir.join("house.json"), serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(load_export_at(&dir, "house", true).is_err());
+        assert!(load_export_at(&dir, "house", false).unwrap().get("groups").is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn copy_context_relabels_only_owned_resources_and_keeps_binary_files() {
         let dir = std::env::temp_dir().join(format!("ls-copy-{}", std::process::id()));

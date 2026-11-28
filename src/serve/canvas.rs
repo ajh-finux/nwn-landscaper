@@ -111,6 +111,8 @@ fn enqueue(s: &mut Session, who: &str, v: &Value) -> Result<Value> {
             "select",
             "focus",
             "move",
+            "group",
+            "group-transform",
             "terrain",
             "brush",
             "water",
@@ -408,6 +410,22 @@ mod tests {
         assert!(enqueue(&mut s, "a", &json!({"op":"new-old-edit","area":"test","command":{"type":"undo"}})).is_err());
         acknowledge(&mut s, &json!({"seq":2,"changed":false,"error":"map changed"})).unwrap();
         assert_eq!(s.revision, 1);
+    }
+    #[test]
+    fn group_commands_pass_through_authoritative_queue_and_snapshot() {
+        let mut s = session();
+        let groups = json!([{"id":"hall","name":"Hall","members":["object:1","thing:2"]}]);
+        let create = json!({"op":"group-create","command":{"type":"group","action":"create","id":"hall"}});
+        enqueue(&mut s, "agent", &create).unwrap();
+        assert_eq!(s.queue.front().unwrap()["command"], create["command"]);
+        acknowledge(&mut s, &json!({"seq":1,"changed":true,"snapshot":{"name":"test","groups":groups},"patch":{"groups":groups}})).unwrap();
+        assert_eq!(s.snapshot["groups"], groups);
+        let transform = json!({"op":"group-move","command":{"type":"group-transform","id":"hall","dx":1,"dy":2,"angle":1.0}});
+        enqueue(&mut s, "agent", &transform).unwrap();
+        assert_eq!(s.queue.front().unwrap()["command"], transform["command"]);
+        acknowledge(&mut s, &json!({"seq":2,"changed":false,"error":"stale member"})).unwrap();
+        assert_eq!(s.revision, 1);
+        assert_eq!(s.snapshot["groups"], groups);
     }
     #[test]
     fn ordering_and_duplicate_retry() {

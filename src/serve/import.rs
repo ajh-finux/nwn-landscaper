@@ -97,14 +97,25 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
             }
         }
         (Method::Post, "/api/import") => {
-            let (area, name) = (query.get("area").or_else(|| query.get("source")).unwrap_or_default(), query.text("name"));
+            let (area, name) = (
+                query.get("editor_export").or_else(|| query.get("area")).or_else(|| query.get("source")).unwrap_or_default(),
+                query.text("name"),
+            );
             // (A team server's disk quota, crate::quota; what the import writes is measured with the next request.)
             if let Err(full) = crate::quota::room(&name, 0) {
                 return Some(refuse(413, &full.to_string()));
             }
             let res = {
                 let _job = job();
-                import_request(query.get("area"), query.get("source"), query.text("name"), query.get("upload"))
+                if let Some(exported) = query.get("editor_export") {
+                    if query.get("area").is_some() || query.get("source").is_some() || query.get("upload").is_some() {
+                        Err(anyhow::anyhow!("choose exactly one import source"))
+                    } else {
+                        super::areas::copy_area(&exported, &name, true)
+                    }
+                } else {
+                    import_request(query.get("area"), query.get("source"), query.text("name"), query.get("upload"))
+                }
             };
             crate::quota::forget();
             match res {
