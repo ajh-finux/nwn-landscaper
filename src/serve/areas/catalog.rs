@@ -56,10 +56,10 @@ fn row(scope: &str, name: &str, bytes: &[u8], version: &str, doc: &Value, native
     let mut links = Vec::new();
     for t in doc["things"].as_array().into_iter().flatten() {
         let kind = t["kind"].as_str().unwrap_or("");
-        if matches!(kind, "door" | "waypoint") {
-            if let Some(tag) = t["tag"].as_str().filter(|s| !s.is_empty()) {
-                tags.push(json!({"kind": kind, "tag": tag}));
-            }
+        if matches!(kind, "door" | "waypoint")
+            && let Some(tag) = t["tag"].as_str().filter(|s| !s.is_empty())
+        {
+            tags.push(json!({"kind": kind, "tag": tag}));
         }
         if matches!(kind, "door" | "trigger") {
             let flags = t["fields"]["LinkedToFlags"].as_u64();
