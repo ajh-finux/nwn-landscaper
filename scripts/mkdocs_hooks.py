@@ -4,6 +4,7 @@
 
 - Links from a page to a file outside docs/ (the README, packs/) point at that file on GitHub, so the documents keep the
   relative links that work on GitHub and lychee checks, and the strict build still fails on a link that leads nowhere.
+- With SITE_BEACON_TOKEN set (the published site's build), each page carries Cloudflare Web Analytics' beacon.
 - The showcase page's `<!-- showcase -->` marker becomes a gallery of cards drawn from docs/assets/showcase/index.json (the
   editor's File, Open a showcase reads the same list).
 """
@@ -106,3 +107,19 @@ def actions(e, up):
         f'<a href="{html.escape(up + area)}" download="{name}">Download</a>'
         "</span>"
     )
+
+
+def beacon():
+    """Cloudflare Web Analytics' tag for the published site (SITE_BEACON_TOKEN, a public site token), else nothing."""
+    token = os.environ.get("SITE_BEACON_TOKEN", "")
+    if not re.fullmatch(r"[0-9a-f]{32}", token):
+        return ""
+    return (
+        "<script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' "
+        f"data-cf-beacon='{{\"token\": \"{token}\"}}'></script>"
+    )
+
+
+def on_post_page(output, page, config):
+    tag = beacon()
+    return output.replace("</head>", tag + "</head>", 1) if tag else output
