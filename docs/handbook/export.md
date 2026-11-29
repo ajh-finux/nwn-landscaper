@@ -86,7 +86,9 @@ example **original tiles: 137 kept as the wsf10 tileset's own, 3 rebuilt**.
 
 Every tile is built again when you change something that changes how all of them are drawn: the
 [ground where textures meet](atmosphere.md#ground-where-textures-meet), the water's look, the shadows' strength, or a cave's
-settings. Light, fog and sky don't: the game draws them on the original tiles too. The band round the area is drawn by the
+settings. Light, fog and sky don't: the game draws them on the original tiles too. The rebuilt tiles have no baked shadows
+unless the area sets their strength (which rebuilds every tile), as the original tiles have none: one with them stands out as
+a darker square among them. The band round the area is drawn by the
 tiles along its edge, so giving an import a band rebuilds those. An import made before this version keeps nothing: import it
 again to keep its tiles.
 
