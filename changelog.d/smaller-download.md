@@ -1,5 +1,5 @@
 <!-- markdownlint-disable-file MD041 -->
-- **A smaller download, if you ask for it.** A new choice in Sky & fog,
+- **A smaller download, if you ask for it.** A new choice, now in the Export settings dialog,
   [Smaller download](../docs/handbook/export.md#a-smaller-download), encodes the area's baked ground pictures (tiles and edge
   scenery) so that NWSync and zip compress them better: each 4 x 4 block may repeat one of the 32 before it when the error that
   adds is small (rate-distortion optimisation, after Rich Geldreich's). The hak is the same size. Off by default; shadow maps are

@@ -401,8 +401,8 @@ pub(super) fn export_request(query: &str, body: &[u8], check: bool) -> Result<se
     if let Some(objects) = extra.get("objects") {
         header["objects"] = objects.clone();
     }
-    // The things the editor placed (creatures, triggers...), the area's own settings and its particles.
-    for key in ["things", "settings", "originals", "ambience"] {
+    // The things the editor placed (creatures, triggers...), the area's own settings, its particles and its export settings.
+    for key in ["things", "settings", "originals", "ambience", "export"] {
         if let Some(v) = extra.get(key).filter(|v| !v.is_null()) {
             header[key] = v.clone();
         }
@@ -659,6 +659,7 @@ fn previous_heights(dir: &Path, name: &str) -> Option<crate::heightmap::Heightma
         blend: Vec::new(),
         palette: Vec::new(),
         atmosphere: None,
+        export: None,
         things: Vec::new(),
         settings: None,
         originals: None,

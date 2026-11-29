@@ -575,9 +575,9 @@ fn digest(img: &mg_image::Rgba) -> [u8; 20] {
 /// another's), and on disk a few areas' worth (lsforest's 256 tiles take 44 MB).
 static BAKES: kept::Store = kept::Store::new("bakes", 256 << 20, if cfg!(target_family = "wasm") { 96 << 20 } else { 1 << 30 });
 
-/// Pixels a side of a tile's baked texture (LS_BAKE overrides).
+/// Pixels a side of a tile's baked texture: the loaded area's ground picture size (crate::export_settings; LS_BAKE overrides).
 pub(super) fn bake_size() -> u32 {
-    std::env::var("LS_BAKE").ok().and_then(|v| v.parse().ok()).filter(|v: &u32| v.is_power_of_two()).unwrap_or(512)
+    heightmap::current().map_or_else(|| crate::export_settings::Settings::of(None, None).picture, |hm| hm.export_settings().picture)
 }
 
 /// Pixels a side of a tile's minimap picture (as Moonglow renders them).
@@ -1043,7 +1043,7 @@ mod tests {
         }
         let baked = painter(|_, _| {});
         assert!(baked.baked(1, 0) && baked.blend_paints(1, 0).is_none() && baked.blend_square(2, 0).is_none());
-        let p = painter(|hm, _| hm.atmosphere = Some(serde_json::json!({ "ground": "blended" })));
+        let p = painter(|hm, _| hm.export = Some(serde_json::json!({ "ground": "blended" })));
         let paints = p.blend_paints(1, 0).expect("a mixed tile is blended");
         assert_eq!(paints, [1, 0], "dirt covers most of the tile: in texture0, which the game reads as a tile of one texture");
         assert!(!p.baked(0, 0) && p.blend_paints(0, 0).is_none(), "a tile of one texture is drawn as before");

@@ -44,9 +44,9 @@ A switch is on when it is set to anything (`LS_TIMING=1`); one that takes a valu
 
 | Switch | What it does | Export |
 |---|---|---|
-| `LS_BAKE` | Pixels a side of each tile's baked texture (a power of two; default 512) | *differs* |
-| `LS_BLEND_GROUND` | `1` or `0`: every area's ground where textures meet blended in the game's shader, or baked, whatever the area chose (its `atmosphere.ground`) | *differs* |
-| `LS_RDO` | `1` or `0`: every area's baked pictures encoded for a smaller download, or not, whatever the area chose (its `atmosphere.download`) | *differs* |
+| `LS_BAKE` | Pixels a side of each tile's baked texture (a power of two), whatever the area chose (its Export dialog's ground picture size; default 512) | *differs* |
+| `LS_BLEND_GROUND` | `1` or `0`: every area's ground where textures meet blended in the game's shader, or baked, whatever the area chose (its Export dialog's ground setting) | *differs* |
+| `LS_RDO` | `1` or `0`: every area's baked pictures encoded for a smaller download, or not, whatever the area chose (its Export dialog's smaller download) | *differs* |
 | `LS_BLEND_MAP` | Pixels a side of each blended tile's score map (default 64) | *differs* |
 | `LS_FULL_GROUND` | Each tile's ground as the whole 0.5 m grid, not simplified where it is plain | *differs* |
 | `LS_FULL_WALKMESH` | Each tile's walkmesh as the plan made it, not simplified where it is plain | *differs* |
@@ -56,10 +56,10 @@ A switch is on when it is set to anything (`LS_TIMING=1`); one that takes a valu
 | `LS_SHADOW_DEBUG` | `half` or `corner`: test patterns in the shadow maps, to see how the game lays them | *differs* |
 | `LS_MINIMAP` | `terrain`: the minimaps from the terrain alone, not the area drawn from above with what stands on it | *differs* |
 | `LS_REUSE` | Every tile uses one of the game's models and minimaps (ttr01_o01_01): to test the tileset alone | *differs* |
-| `LS_NO_EDGE` | No scenery beyond the area's edge | *differs* |
+| `LS_NO_EDGE` | No scenery beyond the area's edge, whatever the area chose (its Export dialog's scenery past the edge) | *differs* |
 | `LS_SCATTER_NODES` | Each baked object's each mesh its own node in a tile (the old way), not one node a texture and look: to compare | *differs* |
 | `LS_NO_ORIGINAL` | An imported area without the original's identity, scripts and objects: to test pathing alone | *differs* |
-| `LS_REBUILD_ALL` | An imported area's every tile rebuilt, the ones left as they were too, not kept as the original tileset's own | *differs* |
+| `LS_REBUILD_ALL` | An imported area's every tile rebuilt, the ones left as they were too, whatever the area chose (its Export dialog's imported tiles) | *differs* |
 | `LS_ONLOAD` | The test module runs its route test from OnModuleLoad (for tracing under a debugger) | *differs* |
 | `LS_CASE` | With LS_ONLOAD: the one route the test runs (default `detour`) | *differs* |
 | `LS_DUMP` | Also write each tile's baked texture as a PNG and each tile's model as text (`.mdl.txt`) beside the export | the same |

@@ -179,11 +179,14 @@ pub(crate) fn export(json: &std::path::Path, before: &super::install::Before) ->
         }
     }
     super::progress::begin();
+    let clock = std::time::Instant::now();
     let mut ends = Ends(false);
     let mut report = super::plan::as_export(|| analyse(json, true))?;
     // (The last point it can stop at: installing replaces the module.)
     super::progress::step("installing")?;
     super::install::install(json, before, &mut report)?;
+    // How long it took, for the editor's Export dialog beside its estimate.
+    report["seconds"] = ((clock.elapsed().as_secs_f64() * 10.0).round() / 10.0).into();
     ends.0 = true;
     if let Some(m) = report["installed_module"].as_str() {
         println!("  installed {m}");
@@ -398,6 +401,8 @@ fn analyse(json: &std::path::Path, build: bool) -> Result<serde_json::Value> {
         "ambience": ambience.report(),
         "missing_models": missing_models,
         "ground": super::ground_report(&hm, build),
+        // What the area's export settings were, the debugging switches applied (crate::export_settings).
+        "export_settings": hm.export_settings().report(),
         // An import's original tiles: how many stay the original tileset's own, and why not more.
         "original": crate::keep::plan().map(|k| serde_json::json!({
             "tileset": k.tileset, "kept": k.count(), "rebuilt": tiles_x() * tiles_y() - k.count(), "notes": k.notes,

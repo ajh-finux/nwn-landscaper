@@ -5,7 +5,7 @@ module in the toolset or the game.
 
 ## Export an area
 
-1. Click **Export to NWN** in the toolbar.
+1. Click **Export to NWN** in the toolbar. The [Export settings](#export-settings) dialog opens; press **Export** (or `Enter`).
 2. The export builds the tiles, the hak and the module, then checks paths: it sends the game's pathfinding along random routes
    over the area.
 3. Read the result in the report, and on the map with **Markers** (`M`) on: they start hidden.
@@ -13,6 +13,61 @@ module in the toolset or the game.
      the two ends.
    - **Orange markers:** a tile whose walkable ground is too winding for the game's search within a tile. Straighten or widen the
      passage.
+
+## Export settings
+
+**Export to NWN** opens the **Export settings** dialog each time. It holds every choice that changes what the export builds,
+each with what it costs in the open area under it. The area keeps your choices, so `Enter` exports again as last time; `Esc`
+closes the dialog without exporting. For a canvas, the dialog's choices are its every piece's.
+
+![The Export settings dialog on the grassland showcase](../assets/handbook/export-settings.webp)
+
+- **Ground where textures meet**: Baked or Blended ([below](#ground-where-textures-meet)).
+- **Smaller download**: the ground pictures encoded so players download less ([below](#a-smaller-download)).
+- **Scenery past the edge**: **Build it** (the default) draws the band round the area in the game
+  ([Past the edge in the game](#past-the-edge-in-the-game)); **None** leaves it out. In a forest it is about a fifth of the hak
+  (72 of 329 MB was the trees within 25 m of the edge, and the cards). Caves and interiors have none either way.
+- **Imported tiles** (an imported area only): **Keep untouched tiles** (the default) leaves every tile you didn't change as the
+  original tileset's own ([An imported area's tiles](#an-imported-areas-tiles)); **Rebuild every tile** builds them all again,
+  as the Landscaper's own. Kept, the untouched Lake Dantuc adds 2.3 MB to the hak; rebuilt, 56.8 MB.
+- **Ground picture size**: each baked tile's ground picture, **512 px** for its 10 m (the default), **256 px** (a quarter of the
+  pictures' size in the hak, and softer) or **1024 px** (sharper up close, four times their size). Blended ground has few baked
+  pictures, so it changes little there.
+
+The estimates come from the open area: its tiles, the tiles that mix textures, the objects past the edge, and an import's
+kept tiles as the last path check counted them. They say "about", and name the area a number was measured on. Under them,
+once the area has been exported, are the last export's hak size and how long it took, from its report. The report says what
+each setting was, and names any [debugging switch](../DEBUGGING.md) that overrode it.
+
+The light, the fog, the sky, the shadows' strength and the grass stay in [Sky & fog](atmosphere.md): they change how the area
+looks, not what the export builds.
+
+### Ground where textures meet
+
+**Ground where textures meet** chooses how the game draws a tile painted with more than one texture. Its note says how many
+tiles mix textures in the open area and what each way costs there.
+
+- **Baked** (the default): the export draws each such tile into a picture of its own, 512 pixels for its 10 m. Each picture
+  adds about 171 KB to the area's hak, and drawing them is most of a big export's time. Up close the ground is soft: a pixel
+  covers 2 cm.
+- **Blended**: the game mixes the library textures as it draws, from a small map a tile (16 KB; 32 KB for a tile of more than
+  four textures). The grassland showcase's hak is 29 MB instead of 56 MB and its export five times faster, the edge scenery's
+  pictures shrink the same way, and up close the ground is as sharp as a tile of one texture. It is slower to draw where
+  textures meet: on a GTX 1050 or a laptop's Intel Iris Plus, about a tenth to a third fewer frames there. Players with an older
+  or slower graphics card feel it first.
+
+Either way looks alike from the play camera. Blended, the texture a tile shows least can look a little softer than the rest on
+ground seen at a slant, a few tiles off. A tile with an imported area's ground or a decal stays baked, as does one of more
+than eight textures. The editor's 3D view draws mixed ground at full detail, as blended ground is, so it shows baked ground
+sharper up close than the game will. The export's report says which way it drew the ground and how big the hak came out.
+
+### A smaller download
+
+**Smaller download** encodes the area's baked ground pictures, its tiles' and those past the edge, so they compress better. The
+hak stays the same size, but players download less of it: on the grassland showcase a tenth less through NWSync (32.3 MB
+instead of 35.8 MB), on the canyon 7 % less. The export takes a sixth more processor time, and the ground is a little softer up
+close. Shadow maps are left as they are, as their pixels are stretched far enough for the change to show. It is off unless you
+turn it on; the report says when it was on.
 
 ## How long it takes
 
@@ -69,7 +124,7 @@ their export draws nothing past the edge.
 ## What goes into the game
 
 - `<area>.hak`: the area's own tiles (an import's changed ones only), with the scenery, shadows and particles baked in, and
-  the ground where textures meet as the area draws it ([baked or blended](atmosphere.md#ground-where-textures-meet)); the
+  the ground where textures meet as the area draws it ([baked or blended](#ground-where-textures-meet)); the
   report says which, and the hak's size.
 - `ls_textures.hak`: the texture library's textures the area paints with, shared by every area.
 - `ls_skies.hak`: the installed sky packs' skies, when there are any.
@@ -85,7 +140,8 @@ chasm, its light colours, or a baked object or particle placement within 5 m of 
 example **original tiles: 137 kept as the wsf10 tileset's own, 3 rebuilt**.
 
 Every tile is built again when you change something that changes how all of them are drawn: the
-[ground where textures meet](atmosphere.md#ground-where-textures-meet), the water's look, the shadows' strength, or a cave's
+[ground where textures meet](#ground-where-textures-meet), **Rebuild every tile** in the
+[Export settings](#export-settings), the water's look, the shadows' strength, or a cave's
 settings. Light, fog and sky don't: the game draws them on the original tiles too. The rebuilt tiles have no baked shadows
 unless the area sets their strength (which rebuilds every tile), as the original tiles have none: one with them stands out as
 a darker square among them. The band round the area is drawn by the
@@ -99,11 +155,3 @@ the tiles they hold are built again and the export says so.
 
 Each entrance's door is tagged `<area>_ent<id>`. On a re-export, the door of an entrance you took out is removed and listed in
 the report; doors placed by hand stay.
-
-## A smaller download
-
-**Smaller download** in the **Sky & fog** panel (under **Ground**) encodes the area's baked ground pictures, its tiles' and
-those past the edge, so they compress better. The hak stays the same size, but players download less of it: on the grassland
-showcase a tenth less through NWSync (32.3 MB instead of 35.8 MB), on the canyon 7 % less. The export takes a sixth more
-processor time, and the ground is a little softer up close. Shadow maps are left as they are, as their pixels are stretched
-far enough for the change to show. It is off unless you turn it on; the report says when it was on.
