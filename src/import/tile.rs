@@ -16,6 +16,13 @@ use mg_rules::GameData;
 use super::{Face, WalkFace};
 use crate::models;
 
+/// The texture a mesh's `bitmap` draws in the game: its first 16 characters, a resref's length. A model may name a longer one
+/// (Layonara's wsf10 tiles say `wsf01_fieldstne44`) and the game finds `wsf01_fieldstne4`; kept whole, the name is no resref and
+/// the export stops on it.
+fn game_name(bitmap: &str) -> String {
+    bitmap.chars().take(16).collect()
+}
+
 /// A tile model's walkmesh faces and textured triangles, at rest, in the model's space (centred on the tile).
 pub(super) fn tile_parts(game: &GameData, name: &str) -> Result<(Vec<WalkFace>, Vec<Face>)> {
     let flat = models::flat(game, name)?;
@@ -24,7 +31,7 @@ pub(super) fn tile_parts(game: &GameData, name: &str) -> Result<(Vec<WalkFace>, 
         for t in *first..first + count {
             let p = [0, 1, 2].map(|k| Vec3::from_array(flat.positions[t * 3 + k]));
             let uv = [0, 1, 2].map(|k| flat.uvs[t * 3 + k]);
-            faces.push(Face { p, uv, tex: tex.clone(), hint: *hint });
+            faces.push(Face { p, uv, tex: game_name(tex), hint: *hint });
         }
     }
     let data = game.resman.get_named(name, ResType::WOK).with_context(|| format!("no walkmesh {name}"))?;
@@ -170,4 +177,15 @@ pub(super) fn rest_pose(model: &Model) -> Vec<Mat4> {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::game_name;
+
+    #[test]
+    fn a_texture_name_past_16_characters_is_the_one_the_game_finds() {
+        assert_eq!(game_name("wsf01_fieldstne44"), "wsf01_fieldstne4");
+        assert_eq!(game_name("tdm01_rock"), "tdm01_rock");
+    }
 }
