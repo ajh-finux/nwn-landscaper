@@ -674,8 +674,9 @@ pub(super) fn set_file(nodes: &[(char, u8)]) -> String {
 }
 
 /// The `.set` section of tile `i`, an original tile kept as it was: its own model (and walkmesh), path node, minimap and lights,
-/// and the generated set's corners and edges (the edge scenery's keys).
-fn kept_entry(i: usize, t: &crate::keep::Tile, [tl, tr, bl, br]: [&str; 4], [top, right, bottom, left]: [&str; 4]) -> String {
+/// and the generated set's corners and edges (the edge scenery's keys), given as the area sees them.
+fn kept_entry(i: usize, t: &crate::keep::Tile, corners: [&str; 4], edges: [&str; 4]) -> String {
+    let ([tl, tr, bl, br], [top, right, bottom, left]) = turned_keys(t.orientation, corners, edges);
     let f = t.set_flags.map(u8::from);
     format!(
         "[TILE{i}]\nModel={}\nWalkMesh=msb01\nTopLeft={tl}\nTopLeftHeight=0\nTopRight={tr}\nTopRightHeight=0\n\
@@ -685,6 +686,16 @@ fn kept_entry(i: usize, t: &crate::keep::Tile, [tl, tr, bl, br]: [&str; 4], [top
          Doors=0\nSounds=0\nPathNode={}\nOrientation={}\nVisibilityNode={}\nVisibilityOrientation={}\nImageMap2D={}\n\n",
         t.model, f[0], f[1], f[2], f[3], f[4], f[5], f[6], t.path_node, t.path_orientation, t.visibility.0, t.visibility.1, t.minimap
     )
+}
+
+/// The `.set` corners (TopLeft, TopRight, BottomLeft, BottomRight) and edges (Top, Right, Bottom, Left) that a tile placed with
+/// `Tile_Orientation` `o` shows the area as `corners` and `edges`: the client reads the area's corner or side c from slot
+/// (c + o) & 3, both counted clockwise from the north-east corner and the north side (tileset spec SET-EDGE-020).
+fn turned_keys<'a>(o: u8, [tl, tr, bl, br]: [&'a str; 4], [top, right, bottom, left]: [&'a str; 4]) -> ([&'a str; 4], [&'a str; 4]) {
+    let o = usize::from(o % 4);
+    let (c, e) = ([tr, br, bl, tl], [top, right, bottom, left]);
+    let slot = |s: usize| (s + 4 - o) % 4;
+    ([c[slot(3)], c[slot(0)], c[slot(2)], c[slot(1)]], [e[slot(0)], e[slot(1)], e[slot(2)], e[slot(3)]])
 }
 
 #[cfg(test)]
@@ -812,8 +823,9 @@ mod tests {
             fingerprint: String::new(),
         };
         let e = kept_entry(7, &t, ["a", "b", "c", "d"], ["n", "e", "s", "w"]);
-        assert!(e.starts_with("[TILE7]\nModel=ttr01_a01_01\nWalkMesh=msb01\nTopLeft=a\n"), "{e}");
-        assert!(e.contains("\nTop=n\nRight=e\nBottom=s\nLeft=w\n"), "{e}");
+        // (Turned a quarter anticlockwise: its own top faces the area's west, its top-left corner the south-west.)
+        assert!(e.starts_with("[TILE7]\nModel=ttr01_a01_01\nWalkMesh=msb01\nTopLeft=c\n"), "{e}");
+        assert!(e.contains("\nTop=w\nRight=n\nBottom=e\nLeft=s\n"), "{e}");
         assert!(e.contains("MainLight1=1\nMainLight2=1\nSourceLight1=0\nSourceLight2=0\nAnimLoop1=1\nAnimLoop2=0\n"), "{e}");
         assert!(e.contains("\nPathNode=c\nOrientation=270\nVisibilityNode=A\nVisibilityOrientation=90\nImageMap2D=mitr01_a01\n\n"), "{e}");
         // As a .set reads it, beside a generated tile.
@@ -827,6 +839,37 @@ mod tests {
         assert_eq!((parsed.tiles[0].path_node.as_deref(), parsed.tiles[0].orientation), (Some("c"), 270));
         assert_eq!(parsed.tiles[0].image_map_2d.as_deref(), Some("mitr01_a01"));
         assert_eq!(parsed.general.transition, 3.0);
+    }
+
+    #[test]
+    fn a_kept_tiles_edge_keys_reach_the_client_on_the_area_side_they_were_meant_for_at_every_rotation() {
+        // The area's corners (TopLeft, TopRight, BottomLeft, BottomRight) and sides (Top, Right, Bottom, Left) as edge.rs keys them.
+        let (corners, edges) = (["CornerNW", "CornerNE", "CornerSW", "CornerSE"], ["LSE_N00", "LSE_E00", "LSE_S00", "LSE_W00"]);
+        // Clockwise from the north-east corner and the north side, as the client counts them.
+        let (area_corner, area_edge) = (["CornerNE", "CornerSE", "CornerSW", "CornerNW"], edges);
+        for o in 0..4u8 {
+            let t = crate::keep::Tile {
+                model: "ttr01_i08_01".into(),
+                orientation: o,
+                height: 0,
+                path_node: 'E',
+                path_orientation: 0,
+                visibility: ("A".into(), 0),
+                minimap: "mitr01_i08".into(),
+                set_flags: [false; 7],
+                are: [0; 7],
+                fingerprint: String::new(),
+            };
+            let set = format!("[GENERAL]\nName=T\n\n[TILES]\nCount=1\n\n{}", kept_entry(0, &t, corners, edges));
+            let tile = &mg_set::Tileset::parse(set.as_bytes(), mg_core::Codepage::default()).unwrap().tiles[0];
+            // The .set's slots clockwise from NE / N; the client reads area corner or side c from slot (c + o) & 3 (SET-EDGE-020).
+            let slots_c = [&tile.corners[1].0, &tile.corners[3].0, &tile.corners[2].0, &tile.corners[0].0];
+            for c in 0..4 {
+                let s = (c + usize::from(o)) & 3;
+                assert_eq!(slots_c[s], area_corner[c], "rotation {o}, area corner {c}");
+                assert_eq!(tile.edges[s], area_edge[c], "rotation {o}, area side {c}");
+            }
+        }
     }
 
     #[test]

@@ -475,6 +475,10 @@ pub(super) fn write_node(
     for t in tverts {
         let _ = writeln!(out, "    {} {} 0", num(t[0]), num(t[1]));
     }
+    // The game loads a mesh only when its UV set count reaches its last set, and the compiler counts the sets written: a tverts2
+    // without a tverts1 (a box-mapped mesh with no shadow map) crashes the client loading the tile. The first set stands in; with
+    // no texture7 the shaders never read it.
+    let tverts1 = tverts1.or(tverts2.map(|_| tverts));
     for (key, list) in [("tverts1", tverts1), ("tverts2", tverts2)] {
         if let Some(list) = list {
             let _ = writeln!(out, "  {key} {}", list.len());
@@ -614,6 +618,38 @@ mod tests {
             })
             .collect();
         assert_ne!(drawn(&smoothed).1, drawn(&old).1, "the test can tell smoothing apart");
+    }
+
+    #[test]
+    fn a_box_mapped_mesh_without_shadow_coordinates_counts_every_uv_set_the_game_reads() {
+        // A rock drawn from three sides in an export without shadows (#174's kept tiles' default): its blend normals are UV set 2.
+        let g = Grid { verts: vec![[0.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0], [4.0, 0.0, 0.0]], tris: vec![[0, 1, 2], [0, 2, 3]] };
+        let mut node = String::new();
+        terrain_mesh(
+            &mut node,
+            "r_rck0",
+            "r",
+            "ttr01_dirt01",
+            "",
+            &g,
+            &g.tris,
+            [0.0; 3],
+            Mapping::Boxed(crate::paint::Repeat::PLAIN),
+            None,
+            &[],
+        );
+        let model = format!("newmodel r\nbeginmodelgeom r\nnode dummy r\n  parent NULL\nendnode\n{node}endmodelgeom r\ndonemodel r\n");
+        let bin = mg_mdl::compile::compile(model.as_bytes(), &Default::default()).unwrap().binary;
+        // The mesh header (MDL spec MDL-BIN-043): the node's name at +32, its mesh header at +112, UV set count at +450, the sets'
+        // offsets at +452. The client crashed loading set 2 with a count of 2.
+        let node = bin.windows(7).position(|w| w == b"r_rck0\0").unwrap() - 32;
+        let mesh = node + 112;
+        let count = usize::from(u16::from_le_bytes([bin[mesh + 450], bin[mesh + 451]]));
+        let slots: Vec<bool> =
+            (0..4).map(|i| u32::from_le_bytes(bin[mesh + 452 + 4 * i..mesh + 456 + 4 * i].try_into().unwrap()) != u32::MAX).collect();
+        assert!(slots[2], "the blend normals are written");
+        assert_eq!(count, slots.iter().rposition(|&s| s).unwrap() + 1, "count {count}, sets {slots:?}");
+        assert!(slots[..count].iter().all(|&s| s), "no gap below the count: {slots:?}");
     }
 
     #[test]
