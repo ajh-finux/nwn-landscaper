@@ -84,7 +84,7 @@ if [[ -f Cargo.toml ]]; then
         # What the test in src/switches.rs checks, without building it: every "LS_..." name in src/ is in SWITCHES, every
         # SWITCHES entry is read somewhere, and docs/DEBUGGING.md names each one in backticks.
         mapfile -t read_by_code < <(grep -rhoE --include='*.rs' --exclude=switches.rs '"LS_[A-Z0-9_]+"' src | tr -d '"' | sort -u)
-        mapfile -t listed < <(grep -oE '^[[:space:]]*\("LS_[A-Z0-9_]+",' src/switches.rs | grep -oE 'LS_[A-Z0-9_]+' | sort -u)
+        mapfile -t listed < <(grep -oE '^[[:space:]]*\(?"LS_[A-Z0-9_]+",' src/switches.rs | grep -oE 'LS_[A-Z0-9_]+' | sort -u)
         mapfile -t missing < <(comm -23 <(printf '%s\n' "${read_by_code[@]}") <(printf '%s\n' "${listed[@]}"))
         mapfile -t unused < <(comm -13 <(printf '%s\n' "${read_by_code[@]}") <(printf '%s\n' "${listed[@]}"))
         undocumented=()

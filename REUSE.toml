@@ -24,6 +24,7 @@ path = [
     "**/Dockerfile",
     "**/*.example",
     ".editorconfig",
+    ".gitleaksignore",
     ".markdownlint.jsonc",
     ".vale.ini",
     ".vale/**",

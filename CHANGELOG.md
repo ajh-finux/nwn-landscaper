@@ -6,6 +6,49 @@ All notable changes to the Landscaper engine; the editor's are in
 and the editor, or the files it writes. [nwn-bake](https://github.com/plenarius/nwn-bake) has its own changelog. Changes not
 released yet wait in `changelog.d/`, a file each, until the release puts them in its section.
 
+## 0.8.3
+
+- **Blended ground, an area's choice.** **Ground** in **Sky & fog** can draw tiles where textures meet in the game's shader,
+  from the library textures and a 64 px map a tile, instead of a 512 px picture a tile. Baked stays the default. Blended halves
+  a mixed area's hak (the grassland showcase 56 MB to 29 MB, the canyon 50 MB to 34 MB), exports faster and is sharper up close,
+  but draws slower where textures meet (on a GTX 1050 or a laptop's Intel Iris Plus, about a tenth to a third fewer frames
+  there). The area's JSON keeps it as `atmosphere.ground: "blended"`, and the report says which ground an export drew ([Ground
+  where textures meet](docs/handbook/atmosphere.md#ground-where-textures-meet)). `LS_BLEND_GROUND=1` or `=0` overrides it for
+  testing.
+- **Tile models draw plain ground with fewer triangles.** A tile's ground was a grid of 800 triangles, flat meadow or not. The
+  export now merges them where the ground stays within 1 cm and its light within 1 degree of the grid, keeping every vertex on
+  the tile's border and beside steep, void or cut faces, and each face's texture side and grass. The grassland showcase's ground
+  went from 204,800 triangles to 28,066 and its hak from 80 MB to 70 MB; the forest's from 200,971 to 135,449. Walkmeshes
+  and route checks are unchanged. `LS_FULL_GROUND=1` exports the whole grid, to compare.
+- **Smaller haks: the ground past an area's outer edge is baked at 256 px instead of 512.** The ring of edge scenery touching an
+  area showed no line at 256 px in the game, and the grassland showcase's hak is 60.5 MB instead of 69.0 MB. A canvas piece's
+  ring beside a cut stays at 512 px: a player crosses a cut, and a low camera there saw the change at 256.
+- **An imported area whose tiles name a texture longer than 16 characters exports.** The game looks such a name up by its first
+  16 characters (`wsf01_fieldstne44` draws `wsf01_fieldstne4`); the import now does the same, where the export stopped with
+  "resref … is longer than 16 bytes". An area imported before needs importing again.
+- **Your module's haks from the editor.** On your own machine, **Area > Module haks…** in the editor sets the haks the Place
+  and Scatter panels offer placeables from, and that exports bake and list, without `LANDSCAPER_HAKS`: type them, or fill the
+  list from a module in your user folder's `modules` (or one you uploaded), in its order. The haks it can't find are named. The
+  list is kept in `settings.json` and takes effect at once, no restart. New routes: `GET`/`POST /api/haks`,
+  `GET /api/haks/modules` and `GET /api/haks/module` ([CONFIGURATION.md](docs/CONFIGURATION.md#the-editors-haks)). A hak list
+  with commas or new lines between its names now keeps a name's spaces (a module's hak may have them); without them, spaces
+  still separate.
+- **The [showcase](docs/showcase.md)'s sizes are measured again** with the smaller ground, walkmeshes, animations and edge
+  scenery: the grassland's hak is 53 MB (80 in 0.8.2), the canyon's 48 MB (65), the forest's 329 MB (454) and the swamp's
+  350 MB (443). MB here are 1024 × 1024 bytes, as on the showcase page.
+- **Smaller haks for areas with particles:** a tile's day and night animations no longer repeat its meshes, which nothing in them
+  moves; each mesh had carried its whole header in all four. The forest showcase's hak is 345 MB instead of 454 MB (the swamp's
+  363 instead of 443), and every tile draws as before, its particles switching by day and night as before.
+- **Walkmesh heights are written to the millimetre.** A `.wok` is text, and each height carried the eight digits a
+  floating-point number prints (`0.43851852`). Rounded to `0.439`, the grassland showcase's walkmeshes went from 6.9 MB to
+  5.9 MB, with the same route check.
+- **Walkmeshes have fewer faces where the ground is plain.** Each tile's walkmesh (its `.wok` and the copy in its model) kept
+  every face the plan cut it into, 184 on a flat meadow tile. The export now merges them where the walkmesh stays within 1 cm of
+  the plan's, keeping every vertex on the tile's border (so neighbours meet) and every boundary between surfaces (walk sounds,
+  water, not walkable). The grassland showcase's walkmeshes went from 195 faces a tile to 93, its `.wok` files from 5.9 MB to
+  2.8 MB and its hak from 69.0 MB to 61.9 MB. Route checks run on the plan as before and are unchanged. `LS_FULL_WALKMESH=1`
+  exports the plan's walkmesh, to compare.
+
 ## 0.8.2
 
 - **Released with the editor's 0.8.2**, whose canvas note and browser-page notices no longer promise work that shipped or
