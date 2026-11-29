@@ -3222,8 +3222,8 @@ dependencies = [
 
 [[package]]
 name = "nwn-bake"
-version = "0.7.0"
-source = "git+https://github.com/plenarius/nwn-bake?tag=v0.7.0#7e4d5e3dad86d4fb8eb0c2f2f93947f428f9510a"
+version = "0.7.2"
+source = "git+https://github.com/plenarius/nwn-bake?tag=v0.7.2#cdf79a040bc4b01bdf64714ed8ec5e4d31581c88"
 dependencies = [
  "anyhow",
  "glam",

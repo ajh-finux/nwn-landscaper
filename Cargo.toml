@@ -72,7 +72,7 @@ test = true
 [dependencies]
 # A release of nwn-bake. To work on both at once, point a local, uncommitted
 # `[patch."https://github.com/plenarius/nwn-bake"]` at a checkout (README, "Development").
-nwn-bake = { git = "https://github.com/plenarius/nwn-bake", tag = "v0.7.0" }
+nwn-bake = { git = "https://github.com/plenarius/nwn-bake", tag = "v0.7.2" }
 mg-core = { git = "https://github.com/jadzziaa/moonglow-toolset", rev = "ac17ade3292c9e9a81ac72efbd75411899cf4583" }
 # skyboxes.2da: the module's, read and written with the sky packs' rows.
 mg-2da = { git = "https://github.com/jadzziaa/moonglow-toolset", rev = "ac17ade3292c9e9a81ac72efbd75411899cf4583" }
