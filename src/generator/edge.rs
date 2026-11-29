@@ -15,8 +15,8 @@
 use std::fmt::Write as _;
 
 use super::{
-    Grid, Painter, TILE, TRANSITION, WATER_METRES, baked_name, height, heightmap, mtr_name, normal_z, paint, shared, tile_level, tile_mtr,
-    tiles_x, tiles_y, tileset_name, trimesh, trimesh_with,
+    Grid, Painter, TILE, WATER_METRES, baked_name, height, heightmap, mtr_name, normal_z, paint, shared, tile_level, tile_mtr, tiles_x,
+    tiles_y, tileset_name, transition, trimesh, trimesh_with,
 };
 
 /// A side of a tile (or of the area), by compass direction.
@@ -191,7 +191,7 @@ fn upward(g: &Grid, t: [u32; 3]) -> [u32; 3] {
 fn strip_model(side: Side, k: usize, painter: Option<&Painter>, mtrs: &mut Vec<(String, String)>) -> String {
     let name = strip_name(side, k);
     let (tx, ty) = side.tile(k);
-    let base = tile_level(tx, ty) as f32 * TRANSITION;
+    let base = tile_level(tx, ty) as f32 * transition();
     let centre = k as f32 * TILE + TILE / 2.0;
     let steps = 16;
     let step = TILE / steps as f32;
@@ -283,7 +283,7 @@ fn corner_model(k: usize, painter: Option<&Painter>, mtrs: &mut Vec<(String, Str
     let (lx, ly) = (tiles_x() - 1, tiles_y() - 1);
     let (sx, sy) = (tiles_x() as f32 * TILE, tiles_y() as f32 * TILE);
     let ((tx, ty), (x, y)) = [((0, 0), (0.0, 0.0)), ((0, ly), (0.0, sy)), ((lx, 0), (sx, 0.0)), ((lx, ly), (sx, sy))][k];
-    let base = tile_level(tx, ty) as f32 * TRANSITION;
+    let base = tile_level(tx, ty) as f32 * transition();
     let z = height(x, y) - base;
     let h = TILE / 2.0;
     let quad = |z: f32| Grid { verts: vec![[-h, -h, z], [h, -h, z], [h, h, z], [-h, h, z]], tris: vec![[0, 1, 2], [0, 2, 3]] };

@@ -224,10 +224,14 @@ fn analyse(json: &std::path::Path, build: bool) -> Result<serde_json::Value> {
     lap("plan");
     // Truth: the walkmesh's own connectivity (what a creature could walk).
     let meshes: Vec<seams::TileMesh> = plan.0.iter().enumerate().map(|(i, w)| tile_mesh(i, w)).collect();
-    let conn = seams::Connectivity::new(&meshes, TILE);
+    // (An import's original tiles kept as they were: their own walkmeshes, before and after.)
+    let kept: Vec<bool> = (0..tiles_x() * tiles_y()).map(|i| crate::keep::kept(i % tiles_x(), i / tiles_x()).is_some()).collect();
+    let conn = seams::Connectivity::with_loose(&meshes, TILE, &kept);
     // And before path nodes were fitted: what the builder drew.
-    let raw: Vec<seams::TileMesh> = (0..tiles_x() * tiles_y()).map(|i| tile_mesh(i, &walkmesh_raw(i % tiles_x(), i / tiles_x()))).collect();
-    let before = seams::Connectivity::new(&raw, TILE);
+    let raw: Vec<seams::TileMesh> = (0..tiles_x() * tiles_y())
+        .map(|i| if kept[i] { tile_mesh(i, &plan.0[i]) } else { tile_mesh(i, &walkmesh_raw(i % tiles_x(), i / tiles_x())) })
+        .collect();
+    let before = seams::Connectivity::with_loose(&raw, TILE, &kept);
     lap("connectivity");
     let max_slope = (1.0 - WALKABLE_NZ * WALKABLE_NZ).sqrt() / WALKABLE_NZ;
     let reach = oracle::Reach::new(aw, ah, 0.5, max_slope, height, blocked);
@@ -394,6 +398,10 @@ fn analyse(json: &std::path::Path, build: bool) -> Result<serde_json::Value> {
         "ambience": ambience.report(),
         "missing_models": missing_models,
         "ground": super::ground_report(&hm, build),
+        // An import's original tiles: how many stay the original tileset's own, and why not more.
+        "original": crate::keep::plan().map(|k| serde_json::json!({
+            "tileset": k.tileset, "kept": k.count(), "rebuilt": tiles_x() * tiles_y() - k.count(), "notes": k.notes,
+        })),
     });
     if !build {
         return Ok(report);

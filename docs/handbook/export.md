@@ -68,11 +68,34 @@ their export draws nothing past the edge.
 
 ## What goes into the game
 
-- `<area>.hak`: the area's own tiles, with the scenery, shadows and particles baked in, and the ground where textures meet as
-  the area draws it ([baked or blended](atmosphere.md#ground-where-textures-meet)); the report says which, and the hak's size.
+- `<area>.hak`: the area's own tiles (an import's changed ones only), with the scenery, shadows and particles baked in, and
+  the ground where textures meet as the area draws it ([baked or blended](atmosphere.md#ground-where-textures-meet)); the
+  report says which, and the hak's size.
 - `ls_textures.hak`: the texture library's textures the area paints with, shared by every area.
 - `ls_skies.hak`: the installed sky packs' skies, when there are any.
 - the module, with the area, its doors, its things and the blueprints, conversations and scripts it uses.
+
+### An imported area's tiles
+
+An imported area's export keeps every tile you left as it was as the original tileset's own tile (its model, walkmesh, path
+node, minimap and lights, at its own rotation and height), so it looks and walks exactly as before and adds nothing to the hak.
+Only the tiles you changed are built again, and the path check plans them to meet the kept ones. A tile counts as changed when
+anything the export builds it from changed on it or within a sample of its edge: its ground's height, its paint, its water, a
+chasm, its light colours, or a baked object or particle placement within 5 m of it. The export says how many tiles it kept, for
+example **original tiles: 137 kept as the wsf10 tileset's own, 3 rebuilt**.
+
+Every tile is built again when you change something that changes how all of them are drawn: the
+[ground where textures meet](atmosphere.md#ground-where-textures-meet), the water's look, the shadows' strength, or a cave's
+settings. Light, fog and sky don't: the game draws them on the original tiles too. The rebuilt tiles have no baked shadows
+unless the area sets their strength (which rebuilds every tile), as the original tiles have none: one with them stands out as
+a darker square among them. The band round the area is drawn by the
+tiles along its edge, so giving an import a band rebuilds those. An import made before this version keeps nothing: import it
+again to keep its tiles.
+
+Some original tiles are always built again: one with no model, one whose path node the game has no layout for (the rural
+tileset's stream tiles, `T`), and the tiles of a group drawn by one model (a two by two tower), when any of them changes. The
+module lists the original area's haks, which hold the kept tiles; the editor needs them too (its hak list, or the module's), or
+the tiles they hold are built again and the export says so.
 
 Each entrance's door is tagged `<area>_ent<id>`. On a re-export, the door of an entrance you took out is removed and listed in
 the report; doors placed by hand stay.

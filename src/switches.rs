@@ -70,6 +70,11 @@ pub const SWITCHES: &[(&str, &str, Effect)] = {
             X,
         ),
         ("LS_NO_ORIGINAL", "an imported area without the original's identity, scripts and objects: to test pathing alone", X),
+        (
+            "LS_REBUILD_ALL",
+            "an imported area's every tile rebuilt, the ones left as they were too, not kept as the original tileset's own",
+            X,
+        ),
         ("LS_ONLOAD", "the test module runs its route test from OnModuleLoad (for tracing under a debugger)", X),
         ("LS_CASE", "with LS_ONLOAD: the one route the test runs (default `detour`)", X),
         ("LS_DUMP", "also write each tile's baked texture as a PNG and each tile's model as text (`.mdl.txt`) beside the export", R),

@@ -628,7 +628,10 @@ pub(super) fn shadow_strength() -> f32 {
     if let Some(v) = std::env::var("LS_SHADOW").ok().and_then(|v| v.parse().ok()) {
         return v;
     }
-    heightmap::current().map_or(0.0, |h| h.shadow.unwrap_or(0.6)).clamp(0.0, 1.0)
+    // (An import keeping original tiles: none unless the area sets its own, as the original tiles have none; a rebuilt tile
+    // with them is a dark square among them in the game.)
+    let default = if crate::keep::plan().is_some_and(|p| p.count() > 0) { 0.0 } else { 0.6 };
+    heightmap::current().map_or(0.0, |h| h.shadow.unwrap_or(default)).clamp(0.0, 1.0)
 }
 
 /// A tile's baked shadow map.

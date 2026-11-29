@@ -136,6 +136,8 @@ pub(super) fn write(imp: &Imported, name: &str, dir: &Path) -> Result<()> {
         "import": { "tileset": imp.tileset, "pictures": format!("{name}.import") },
     });
     std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string_pretty(&header)?)?;
+    // What the export needs to keep the tiles left as they were: the import as the editor reads it, fingerprinted.
+    crate::keep::write(&pics, &dir.join(format!("{name}.json")), imp.keep.clone())?;
     Ok(())
 }
 
