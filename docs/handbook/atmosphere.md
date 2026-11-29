@@ -77,6 +77,9 @@ ground seen at a slant, a few tiles off. A tile with an imported area's ground o
 than eight textures. The editor's 3D view draws mixed ground at full detail, as blended ground is, so it shows baked ground
 sharper up close than the game will. The export's report says which way it drew the ground and how big the hak came out.
 
+**Smaller download**, under it, encodes the baked pictures so players download less of the hak, for a longer export and a
+little softness ([A smaller download](export.md#a-smaller-download)).
+
 ## Weather
 
 Rain, snow and wind, like the toolset's Area Properties, are in **Area > Area settings**, with the area's name, tag, scripts,

@@ -107,6 +107,7 @@ fn tile_work(tiles: &[(usize, usize)], painter: Option<&Painter>, strength: f32)
         bake: painter.is_some_and(|p| p.baked(tx, ty) && p.blend_paints(tx, ty).is_none() && !p.bake_kept(tx, ty, bake_size())),
         shadow: strength > 0.0 && !shadow_kept(tx, ty, strength),
         ktri: tris[ty * nx + tx] as f64 / 1000.0,
+        smaller: painter.is_some_and(|p| p.hm.smaller_download()),
     })
 }
 
@@ -170,11 +171,11 @@ pub(crate) fn our_haks(hak: &str, sky: bool) -> Vec<String> {
 /// The last export's ground for its report ([`ground_report`]): how it was drawn, its tiles blended and baked, its hak's size.
 static GROUND: std::sync::Mutex<Option<serde_json::Value>> = std::sync::Mutex::new(None);
 
-/// What the report says of the ground: the area's choice (`drawn`, "baked" or "blended"), and after an export its tiles drawn each
-/// way and its hak's size in bytes.
+/// What the report says of the ground: the area's choices (`drawn`, "baked" or "blended"; `smaller_download`), and after an
+/// export its tiles drawn each way and its hak's size in bytes.
 pub(crate) fn ground_report(hm: &heightmap::Heightmap, built: bool) -> serde_json::Value {
     let last = if built { GROUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() } else { None };
-    last.unwrap_or_else(|| serde_json::json!({ "drawn": hm.ground().name() }))
+    last.unwrap_or_else(|| serde_json::json!({ "drawn": hm.ground().name(), "smaller_download": hm.smaller_download() }))
 }
 
 pub(crate) fn generate(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
@@ -417,7 +418,11 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         used.dedup();
         println!("textures: {} from the library (shared hak), {baked} tiles baked at {} px", used.len(), bake_size());
         println!("tiles by paints mixed: {paints_hist:?}");
-        println!("ground: {}, {blended} tiles blended ({blend_bytes} bytes of score maps)", p.hm.ground().name());
+        println!(
+            "ground: {}, {blended} tiles blended ({blend_bytes} bytes of score maps), download {}",
+            p.hm.ground().name(),
+            if p.hm.smaller_download() { "smaller" } else { "standard" }
+        );
     }
     // An import's tileset textures (its cliffs' and objects'): they may only be in its module's haks.
     if let Some(hm) = heightmap::current() {
@@ -705,9 +710,10 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     println!("module: {} (area {area})", mod_path.display());
     if let Some(p) = &painter {
         let hak_bytes = std::fs::metadata(&hak_path).map_or(0, |m| m.len());
-        *GROUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(
-            serde_json::json!({ "drawn": p.hm.ground().name(), "blended_tiles": blended, "baked_tiles": baked, "hak_bytes": hak_bytes }),
-        );
+        *GROUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(serde_json::json!({
+            "drawn": p.hm.ground().name(), "blended_tiles": blended, "baked_tiles": baked, "hak_bytes": hak_bytes,
+            "smaller_download": p.hm.smaller_download(),
+        }));
     }
     Ok(())
 }

@@ -49,6 +49,11 @@ pub const SWITCHES: &[(&str, &str, Effect)] = {
             "`1` or `0`: every area's ground where textures meet blended in the game's shader, or baked, whatever the area chose (its `atmosphere.ground`)",
             X,
         ),
+        (
+            "LS_RDO",
+            "`1` or `0`: every area's baked pictures encoded for a smaller download, or not, whatever the area chose (its `atmosphere.download`)",
+            X,
+        ),
         ("LS_BLEND_MAP", "pixels a side of each blended tile's score map (default 64)", X),
         ("LS_FULL_GROUND", "each tile's ground as the whole 0.5 m grid, not simplified where it is plain", X),
         ("LS_FULL_WALKMESH", "each tile's walkmesh as the plan made it, not simplified where it is plain", X),

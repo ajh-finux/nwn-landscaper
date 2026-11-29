@@ -808,6 +808,11 @@ impl Heightmap {
         crate::atmosphere::Ground::of(self.atmosphere.as_ref())
     }
 
+    /// Whether its baked pictures are encoded for a smaller download ([`crate::atmosphere::smaller_download`]).
+    pub fn smaller_download(&self) -> bool {
+        crate::atmosphere::smaller_download(self.atmosphere.as_ref())
+    }
+
     /// The grids samples are read from: the halo's when there is one, else the area's.
     fn grids(&self) -> Grids<'_> {
         match &self.halo {
