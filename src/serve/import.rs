@@ -17,6 +17,19 @@ use crate::workspace::{areas_dir, exports_dir};
 pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
     let (me, query) = (&cx.me, cx.query);
     Some(match (&cx.method, cx.path) {
+        (Method::Get, "/api/legacy-tile-provenance") => {
+            let name = query.text("name");
+            if !area_name_ok(&name) {
+                refuse(400, "Invalid area name")
+            } else if let Err(e) = guard_assignment(&name, &[]) {
+                fail(403, &e)
+            } else {
+                match legacy_tile_provenance(&name) {
+                    Ok(v) => json_response(200, &v).with_header(response_header("Cache-Control", "no-store")),
+                    Err(e) => fail(400, &e),
+                }
+            }
+        }
         (Method::Get, "/api/import-sources") => {
             let q = query.text("q");
             let searching = q.trim().chars().count() >= 3 && !me.admin;
@@ -333,6 +346,110 @@ fn reimport_request(name: &str) -> Result<serde_json::Value> {
         std::fs::rename(&saved, areas_dir().join(format!("{name}.json.bak")))?;
     }
     Ok(r)
+}
+
+/// Reconstruct the import writer's ID ordering, never the order of a directory listing.
+fn ordered_legacy_keys(keys: Vec<String>, width: usize, height: usize) -> Result<Vec<String>> {
+    let mut ordered = Vec::new();
+    for key in keys {
+        let (tile, cluster) = match key.split_once('_') {
+            Some((tile, k)) => {
+                let n: usize = k.parse()?;
+                anyhow::ensure!(n.to_string() == k, "Noncanonical cluster key");
+                (tile, Some(n))
+            }
+            None => (key.as_str(), None),
+        };
+        anyhow::ensure!(tile.len() == 4 && tile.bytes().all(|b| b.is_ascii_digit()), "Unknown tile key format");
+        let x: usize = tile[..2].parse()?;
+        let y: usize = tile[2..].parse()?;
+        anyhow::ensure!(x < width && y < height, "Tile key outside source area");
+        ordered.push((y, x, cluster, key));
+    }
+    ordered.sort();
+    let mut tile = None;
+    let mut next = 0;
+    for (y, x, cluster, _) in &ordered {
+        if tile != Some((*y, *x)) {
+            tile = Some((*y, *x));
+            next = 0;
+        }
+        if let Some(k) = cluster {
+            anyhow::ensure!(*k == next, "Incomplete tile cluster inventory");
+            next += 1;
+        }
+    }
+    Ok(ordered.into_iter().map(|(_, _, _, key)| key).collect())
+}
+
+fn legacy_tile_provenance(name: &str) -> Result<serde_json::Value> {
+    use serde_json::json;
+    let saved = areas_dir().join(format!("{name}.json"));
+    let lock = area_lock(&saved);
+    let _turn = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(original) = crate::import::original(name) else {
+        return Ok(json!({"area":name,"available":false,"note":"No retained original import"}));
+    };
+    let flags = original.are.integer("Flags").context("Missing source area flags")?;
+    let kind = if flags & 1 != 0 {
+        "interior"
+    } else if flags & 2 != 0 {
+        "underground"
+    } else {
+        "surface"
+    };
+    let width = usize::try_from(original.are.integer("Width").context("Missing source width")?)?;
+    let height = usize::try_from(original.are.integer("Height").context("Missing source height")?)?;
+    anyhow::ensure!((1..=32).contains(&width) && (1..=32).contains(&height), "Unsupported source dimensions");
+    let inventory = || -> Result<Vec<String>> {
+        let mut keys = Vec::new();
+        for entry in std::fs::read_dir(crate::paint::import_dir(name))? {
+            let entry = entry?;
+            let filename = entry.file_name();
+            let filename = filename.to_str().context("Non-UTF8 import filename")?;
+            if let Some(key) = filename.strip_prefix("obj_").and_then(|s| s.strip_suffix(".json")) {
+                anyhow::ensure!(entry.file_type()?.is_file(), "Unexpected import inventory entry");
+                keys.push(key.to_owned());
+            }
+        }
+        ordered_legacy_keys(keys, width, height)
+    };
+    let dir = crate::paint::import_dir(name);
+    let retained = dir.join("legacy-tiles.json");
+    let historical = !retained.exists();
+    let keys = inventory()
+        .and_then(|keys| {
+            if !historical {
+                let recorded: Vec<String> = serde_json::from_slice(&std::fs::read(&retained)?)?;
+                anyhow::ensure!(keys == recorded, "Retained mesh inventory differs from the import manifest");
+            }
+            Ok(keys)
+        })
+        .ok();
+    let note = if keys.is_none() {
+        "Unrecognized or incomplete source mesh inventory; scenery excluded"
+    } else if historical {
+        "Historical import: tile identities reconstructed from retained mesh keys and stable IDs"
+    } else {
+        ""
+    };
+    let are = std::fs::read(dir.join("area.are"))?;
+    let source_revision = super::areas::version(Some(&are));
+    Ok(json!({"area":name,"available":true,"kind":kind,"tiles":width,"tilesY":height,"keys":keys,
+        "sourceRevision":source_revision,"historical":historical,"note":note}))
+}
+
+#[test]
+fn legacy_inventory_uses_tile_row_order_and_numeric_cluster_order() {
+    let mut keys = vec!["0100".to_owned(), "0001".to_owned(), "0000".to_owned()];
+    keys.extend((0..12).rev().map(|i| format!("0000_{i}")));
+    let ordered = ordered_legacy_keys(keys, 2, 2).unwrap();
+    assert_eq!(ordered[0], "0000");
+    assert_eq!(ordered[11], "0000_10");
+    assert_eq!(ordered[13], "0100");
+    assert_eq!(ordered[14], "0001");
+    assert!(ordered_legacy_keys(vec!["0000_1".into()], 2, 2).is_err());
+    assert!(ordered_legacy_keys(vec!["0200".into()], 2, 2).is_err());
 }
 
 #[cfg(test)]

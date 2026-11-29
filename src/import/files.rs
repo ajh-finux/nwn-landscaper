@@ -117,6 +117,10 @@ pub(super) fn write(imp: &Imported, name: &str, dir: &Path) -> Result<()> {
             "bearing": 0.0, "scale": 1.0, "solid": true, "baked": true, "id": id + 1,
         }));
     }
+    // Stable source instance order for future legacy tile inspection. Resource names are
+    // kept separately so a copied area can relabel its own model references.
+    let legacy_keys: Vec<&str> = imp.objects.iter().map(|o| o.key.as_str()).collect();
+    std::fs::write(pics.join("legacy-tiles.json"), serde_json::to_vec(&legacy_keys)?)?;
     std::fs::write(pics.join("cliffs.json"), serde_json::to_vec(&imp.cliffs)?)?;
     write_pick(&imp.pick, &pics)?;
     let header = serde_json::json!({
