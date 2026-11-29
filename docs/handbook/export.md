@@ -68,8 +68,9 @@ their export draws nothing past the edge.
 
 ## What goes into the game
 
-- `<area>.hak`: the area's own tiles (an import's changed ones only), with the scenery, shadows and particles baked in, and the ground where textures meet as
-  the area draws it ([baked or blended](atmosphere.md#ground-where-textures-meet)); the report says which, and the hak's size.
+- `<area>.hak`: the area's own tiles (an import's changed ones only), with the scenery, shadows and particles baked in, and
+  the ground where textures meet as the area draws it ([baked or blended](atmosphere.md#ground-where-textures-meet)); the
+  report says which, and the hak's size.
 - `ls_textures.hak`: the texture library's textures the area paints with, shared by every area.
 - `ls_skies.hak`: the installed sky packs' skies, when there are any.
 - the module, with the area, its doors, its things and the blueprints, conversations and scripts it uses.

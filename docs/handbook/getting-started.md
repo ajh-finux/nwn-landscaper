@@ -55,8 +55,8 @@ Each card says what its area costs to export: its size in tiles and metres, its 
 upload. An imported area keeps its tileset's own textures, and its placeables, creatures, doors and scripts come with it on
 export. The tiles you leave as they were stay the original tileset's own tiles in the export: they look and walk exactly as
 before and cost nothing in the area's hak. Only the tiles you change are built again ([what goes into the
-game](export.md#an-imported-areas-tiles)). A file in your areas folder that can't be opened (a name longer than 9 characters, a `name` that isn't its file's name,
-or broken JSON) is listed greyed below your areas, with the reason.
+game](export.md#an-imported-areas-tiles)). A file in your areas folder that can't be opened (a name longer than 9
+characters, a `name` that isn't its file's name, or broken JSON) is listed greyed below your areas, with the reason.
 
 The engine saves each change a moment after you make it. There is no Save button; **File > Save version** keeps a named copy in
 a team's history.
