@@ -4,11 +4,6 @@ A **canvas** is a landscape larger than one area, up to 128 by 128 tiles. You sc
 **pieces**: each piece becomes one area of at most 32 by 32 tiles, the game's limit, and players walk from piece to piece
 through crossings the export makes along the cuts. [The design](../DESIGN-canvas-cut.md) has the whole plan.
 
-!!! note "Coming next"
-    **Export** and **Publish** for a canvas aren't in the editor yet: while a canvas is open, Export, Publish and the area's
-    own Check paths are off. Until they come, `landscaper canvas-export <canvas>` exports its pieces from the command line
-    (below).
-
 ## Make a canvas
 
 1. **File → New canvas…**
