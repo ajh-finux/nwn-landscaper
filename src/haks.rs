@@ -75,12 +75,8 @@ fn missing_in(dirs: &[PathBuf], list: &[String]) -> Vec<String> {
 /// builder's uploads (`from: "upload"`), by name.
 pub fn modules() -> Vec<Value> {
     let user = crate::models::game_folders().1;
-    let mut out: Vec<Value> = user
-        .map(|u| mods_in(&u.join("modules")))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|f| json!({ "file": f, "from": "modules" }))
-        .collect();
+    let mut out: Vec<Value> =
+        user.map_or_default(|u| mods_in(&u.join("modules"))).into_iter().map(|f| json!({ "file": f, "from": "modules" })).collect();
     out.extend(mods_in(&crate::upload::dir()).into_iter().map(|f| json!({ "file": f, "from": "upload" })));
     out
 }
