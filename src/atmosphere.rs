@@ -8,8 +8,10 @@
 //!   "sun":  { "ambient": "#50504f", "diffuse": "#d6d6d6", "fog": "#bbbbbb", "fogAmount": 7, "shadows": true },
 //!   "moon": { ... },
 //!   "sky": "dusk", "skyRow": 3,
-//!   "water": { "texture": "tds01_water01", "tint": "#c8c8b0", "opacity": 0.9 } }
+//!   "water": { "texture": "tds01_water01", "tint": "#c8c8b0", "opacity": 0.9 },
+//!   "ground": "blended" }
 //! ```
+//! `ground` is how tiles of several textures are drawn ([`Ground`]).
 //! `water` is the area's water look ([`water_look`]), each key optional: without it the water is the rural tiles' clear water.
 //! `sky` and `skyRow` are the area's sky (an installed Landscaper sky, else a row of the module's `skyboxes.2da`), which the
 //! export writes as `SkyBox` (crate::skies).
@@ -44,6 +46,35 @@ pub fn apply(are: &mut Struct, a: &Json) -> Result<()> {
     are.set("IsNight", Value::Byte(u8::from(time == "night")));
     are.set("FogClipDist", Value::Float(a["fogClip"].as_f64().unwrap_or(150.0) as f32));
     Ok(())
+}
+
+/// How an area's tiles of several library textures are drawn in the game: each baked into its own picture (the default), or
+/// blended by the game's shader from the library textures and a small map a tile (`"ground": "blended"`; a smaller hak and
+/// sharper up close, slower to draw). `LS_BLEND_GROUND` (1 or 0) overrides the area's choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    Baked,
+    Blended,
+}
+
+impl Ground {
+    /// The choice in atmosphere `a`, or the switch's.
+    pub fn of(a: Option<&Json>) -> Ground {
+        match std::env::var("LS_BLEND_GROUND").as_deref() {
+            Ok("1") => return Ground::Blended,
+            Ok("0") => return Ground::Baked,
+            _ => {}
+        }
+        if a.and_then(|a| a["ground"].as_str()) == Some("blended") { Ground::Blended } else { Ground::Baked }
+    }
+
+    /// Its word in the area's JSON and the export's report.
+    pub fn name(self) -> &'static str {
+        match self {
+            Ground::Baked => "baked",
+            Ground::Blended => "blended",
+        }
+    }
 }
 
 /// How the area's water is drawn: a game water texture, a tint its colour is multiplied by, and an opacity (1 as the texture has it).
@@ -121,6 +152,20 @@ pub fn read(are: &Struct) -> Json {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ground_is_baked_unless_the_area_says_blended() {
+        use super::Ground;
+        if std::env::var_os("LS_BLEND_GROUND").is_some() {
+            return; // (the switch overrides every area: nothing to check here)
+        }
+        assert_eq!(Ground::of(None), Ground::Baked);
+        assert_eq!(Ground::of(Some(&serde_json::json!({ "time": "cycle" }))), Ground::Baked);
+        assert_eq!(Ground::of(Some(&serde_json::json!({ "ground": "baked" }))), Ground::Baked);
+        assert_eq!(Ground::of(Some(&serde_json::json!({ "ground": true }))), Ground::Baked, "only the word turns it on");
+        assert_eq!(Ground::of(Some(&serde_json::json!({ "ground": "blended" }))), Ground::Blended);
+        assert_eq!((Ground::Baked.name(), Ground::Blended.name()), ("baked", "blended"));
+    }
+
     #[test]
     fn water_look_is_optional_and_checked() {
         use super::water_look;

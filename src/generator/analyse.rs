@@ -393,6 +393,7 @@ fn analyse(json: &std::path::Path, build: bool) -> Result<serde_json::Value> {
         "warnings": warnings,
         "ambience": ambience.report(),
         "missing_models": missing_models,
+        "ground": super::ground_report(&hm, build),
     });
     if !build {
         return Ok(report);

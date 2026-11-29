@@ -793,6 +793,11 @@ fn upright_axis(u: f32, spacing: f32, step: f32, h: impl Fn(f32) -> f32) -> (f32
 }
 
 impl Heightmap {
+    /// How its tiles of several textures are drawn in the game ([`crate::atmosphere::Ground`]).
+    pub fn ground(&self) -> crate::atmosphere::Ground {
+        crate::atmosphere::Ground::of(self.atmosphere.as_ref())
+    }
+
     /// The grids samples are read from: the halo's when there is one, else the area's.
     fn grids(&self) -> Grids<'_> {
         match &self.halo {

@@ -131,7 +131,7 @@ pub(super) fn tile_model(
         ground
     } else {
         // (drawn triplanar: a library texture alone on the tile, as the match below picks it)
-        let boxed = painter.is_some_and(|p| !p.baked(tx, ty) && p.tile_materials(tx, ty).len() == 1);
+        let boxed = painter.is_some_and(|p| (!p.baked(tx, ty) && p.tile_materials(tx, ty).len() == 1) || p.blend_paints(tx, ty).is_some());
         let area = |v: [f32; 3]| [v[0] + ox, v[1] + oy, v[2] + base];
         let key = |c: [[f32; 3]; 3]| {
             let side = if boxed { triplanar::box_projection(face_normal(c)) as u32 } else { 0 };
@@ -149,6 +149,14 @@ pub(super) fn tile_model(
         };
         simplify::ground(&g, &ground, &look)
     };
+    // Blended ground: the ground's paints and material, drawn by the blend shader from score maps (painter.rs).
+    let blend = painter.and_then(|p| {
+        let paints = p.blend_paints(tx, ty)?;
+        let maps: Vec<String> =
+            (0..paints.len().div_ceil(super::painter::BLEND_PER_MAP)).map(|k| super::painter::score_map_name(tx, ty, k)).collect();
+        let text = super::painter::blend_mtr(p, tx, ty, &paints, &maps, shadow.then_some(shadow_map.as_str()));
+        Some((paints, text))
+    });
     let mut lit = |s: &mut String, node: String, bitmap: &str, faces: &[[u32; 3]], mapping: Mapping<'_>, ground: bool| {
         if faces.is_empty() {
             return;
@@ -159,7 +167,11 @@ pub(super) fn tile_model(
         };
         let props = if shadow || triplanar.is_some() {
             let mat = mtr_name(name, mtrs.len());
-            mtrs.push((mat.clone(), tile_mtr(bitmap, shadow.then_some(shadow_map.as_str()), triplanar)));
+            let text = match (&blend, ground) {
+                (Some((_, text)), true) => text.clone(),
+                _ => tile_mtr(bitmap, shadow.then_some(shadow_map.as_str()), triplanar),
+            };
+            mtrs.push((mat.clone(), text));
             format!("  materialname {mat}\n")
         } else {
             String::new()
@@ -181,6 +193,17 @@ pub(super) fn tile_model(
         }
         Some(p) => {
             match p.tile_materials(tx, ty).as_slice() {
+                // Blended ground: box mapped in its most painted texture (what viewers without the shader draw), blended by the shader.
+                _ if blend.is_some() => {
+                    let m = p.nearest(ox, oy);
+                    let m = if blend.as_ref().is_some_and(|(paints, _)| paints.contains(&m)) {
+                        m
+                    } else {
+                        blend.as_ref().map_or(m, |b| b.0[0])
+                    };
+                    let bitmap = paint::resref(&p.hm.palette[m as usize]);
+                    lit(&mut s, format!("{name}_gnd"), &bitmap, &ground, Mapping::Boxed(p.repeat(m)), true);
+                }
                 // An import's picture: baked like several textures.
                 _ if p.baked(tx, ty) => {
                     lit(&mut s, format!("{name}_gnd"), &baked_name(tx, ty), &ground, Mapping::Vertex(&on_picture), true);

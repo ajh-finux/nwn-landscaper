@@ -100,8 +100,8 @@ fn stamp() -> Result<String> {
         }
     }
     shaders()?.hash(&mut h);
-    // (2: the chasm fade joined the black; 3: the triplanar shader; 4: the edge scenery's fade)
-    4u32.hash(&mut h);
+    // (2: the chasm fade joined the black; 3: the triplanar shader; 4: the edge scenery's fade; 5: the blended ground's)
+    5u32.hash(&mut h);
     Ok(format!("{:016x}", h.finish()))
 }
 
@@ -124,15 +124,30 @@ fn stamp() -> Result<String> {
 ///   see [`patch_triplanar`].
 /// - `ls_fd_fs`: `ls_lm_fs` fading to the fog colour past the area's edge, for the edge scenery over a halo; `ls_fdt_fs` the same
 ///   for the top of a tree's cards, which also fades out when seen edge-on: see [`patch_fade`].
+/// - `ls_bl_fs`, `ls_bl8_fs`: `ls_lm_fs` drawing a tile of up to four or eight library textures blended (an area's ground
+///   "blended", atmosphere.rs); `ls_blf_fs`, `ls_blf8_fs` the same for the edge scenery, with its fade: see [`patch_blend`]. In
+///   the shared hak whichever ground an area picks, so areas of both kinds share one.
 ///
 /// An install without them (the dedicated server's download has no shaders) or with a different shape of them is an error that
 /// says so: without them the area would draw wrong, not only without shadows.
-pub fn shaders() -> Result<[(&'static str, String); 6]> {
+pub fn shaders() -> Result<[(&'static str, String); 10]> {
     let game = crate::models::game()?;
     // The browser build with no game folder given: placeholders, so the rest of the export still downloads. It draws wrong in the
     // game until exported again with the folder (docs/DESIGN-web-demo.md, question 5).
     if cfg!(feature = "web") && game.resman.get_named("fslit", ResType::SHD).is_err() {
-        return Ok([LIGHTING, "ls_lm_vs", "ls_tp_fs", "ls_lm_fs", "ls_fd_fs", "ls_fdt_fs"].map(|n| (n, STUB_SHADER.to_string())));
+        return Ok([
+            LIGHTING,
+            "ls_lm_vs",
+            "ls_tp_fs",
+            "ls_lm_fs",
+            "ls_fd_fs",
+            "ls_fdt_fs",
+            "ls_bl_fs",
+            "ls_bl8_fs",
+            "ls_blf_fs",
+            "ls_blf8_fs",
+        ]
+        .map(|n| (n, STUB_SHADER.to_string())));
     }
     let stock = |name: &str| -> Result<String> {
         let data = game.resman.get_named(name, ResType::SHD).map_err(|e| {
@@ -150,6 +165,10 @@ pub fn shaders() -> Result<[(&'static str, String); 6]> {
         ("ls_tp_fs", patch_triplanar(&fs)?),
         ("ls_fd_fs", patch_fade(&fs, false)?),
         ("ls_fdt_fs", patch_fade(&fs, true)?),
+        ("ls_bl_fs", patch_blend(&fs, 4)?),
+        ("ls_bl8_fs", patch_blend(&fs, 8)?),
+        ("ls_blf_fs", patch_fade(&patch_blend(&fs, 4)?, false)?),
+        ("ls_blf8_fs", patch_fade(&patch_blend(&fs, 8)?, false)?),
         ("ls_lm_fs", fs),
     ])
 }
@@ -360,6 +379,168 @@ fn patch_triplanar(ls_lm_fs: &str) -> Result<String> {
     Ok(s)
 }
 
+/// The texture units of a blended tile's paints, in order: 7 is the shadow map, 8 and 9 the score maps.
+pub const BLEND_UNITS: [usize; 8] = [0, 1, 2, 3, 4, 5, 6, 10];
+
+/// Mip levels blurrier than its colour a paint's light and dark is read at, where they move a broken edge's scores: at full
+/// detail the edge picked single bright texels (grass tips) and scattered them as flecks over its partner, where the bake's
+/// 2 cm pixels averaged them away; two levels (texels 4 times as big) pick clumps and stones, drawn at full detail.
+pub const BLEND_LUM_BIAS: f32 = 2.0;
+
+/// A paint scoring this far under a point's best is taken as not showing there, and isn't read.
+pub const BLEND_CUT: f32 = 0.6;
+
+/// Taken off each side's weight (triplanar, of 1) before the three are summed back to 1: ground gentler than about 20 degrees
+/// is read from above alone, a third of the reads, and steeper ground blends within a few per cent of `ls_tp_fs`.
+pub const BLEND_SIDE_FLOOR: f32 = 0.02;
+
+/// `ls_lm_fs` drawing a tile of `n` paints (4 or 8): each paint's library texture triplanar and varied as `ls_tp_fs` draws one
+/// ([`crate::triplanar`]), weighed as the bake's soft paint (soft.rs, `colour`) from the scores in the score maps (texture8,
+/// texture9; the weight and, on a broken edge, its noise), the paint's own light and dark added on a broken edge.
+fn patch_blend(ls_lm_fs: &str, n: usize) -> Result<String> {
+    use crate::generator::{SCORE_RANGE, TILE_METRES};
+    use crate::triplanar::SHARPNESS;
+    let varied = crate::triplanar::varied_glsl();
+    let mut decl = vec![
+        "varying vec2 vShadowUV;".to_string(),
+        "varying vec2 vLsBlend;".to_string(),
+        "uniform sampler2D texUnit8;".to_string(),
+        "uniform sampler2D texUnit9;".to_string(),
+        "uniform float lsTileX;".to_string(),
+        "uniform float lsTileY;".to_string(),
+        "uniform float lsMapN;".to_string(),
+        "uniform float lsCount;".to_string(),
+        "uniform float lsSoft;".to_string(),
+        "uniform float lsTau;".to_string(),
+        "uniform float lsLum;".to_string(),
+    ];
+    for &u in &BLEND_UNITS[1..n] {
+        if u != 0 {
+            decl.push(format!("uniform sampler2D texUnit{u};"));
+        }
+    }
+    for k in 0..n {
+        decl.push(format!("uniform float lsM{k};"));
+        decl.push(format!("uniform float lsV{k};"));
+        decl.push(format!("uniform float lsL{k};"));
+    }
+    decl.push(varied);
+    decl.push(crate::triplanar::varied_glsl_lum(BLEND_LUM_BIAS));
+    decl.push(format!(
+        "// A paint's colour from the sides its weights name, and when `lum` its luminance {BLEND_LUM_BIAS} mip levels blurrier from the
+// side it is drawn from most: what its light and dark weigh by. A side of weight 0 isn't read.
+vec3 lsPaint(sampler2D t, highp vec3 p, vec3 w, float metres, float vary, bool lum, out float y)
+{{
+    highp vec3 q = p / metres;
+    bool bz = lum && w.z >= max(w.x, w.y);
+    bool bx = lum && !bz && w.x >= w.y;
+    bool by = lum && !bz && !bx;
+    float yx = 0.0, yy = 0.0, yz = 0.0;
+    vec3 c = vec3(0.0);
+    if (w.x > 0.0) c += lsVariedL(t, q.yz, vary, bx, yx) * w.x;
+    if (w.y > 0.0) c += lsVariedL(t, q.xz, vary, by, yy) * w.y;
+    if (w.z > 0.0) c += lsVariedL(t, q.xy, vary, bz, yz) * w.z;
+    y = bz ? yz : (bx ? yx : yy);
+    if (vary > 0.0)
+    {{
+        float sh = lsVaryShade(p);
+        c *= sh;
+        y *= sh;
+    }}
+    return c;
+}}"
+    ));
+    let decl: Vec<&str> = decl.iter().map(String::as_str).collect();
+    let s = replace_line(ls_lm_fs, "fslit", "varying vec2 vShadowUV;", &decl)?;
+    let [lo, hi] = SCORE_RANGE;
+    let mut body = vec![
+        "SetupStandardShaderInputs();".to_string(),
+        "// The Landscaper's blended ground (an area's `ground`: blended): its paints' library textures, weighed by the score maps.".into(),
+        "if (texture0Bound != 0)".into(),
+        "{".into(),
+        "    highp vec3 lsWorld = (m_view_inv * vec4(vPosView, 1.0)).xyz;".into(),
+        "    vec3 lsN = normalize(mat3(m_view_inv) * vVertexNormal);".into(),
+        "    if (vLsBlend.x > 0.5)".into(),
+        "    {".into(),
+        "        vec2 lsB = vLsBlend - 2.0;".into(),
+        "        lsN = vec3(lsB, sqrt(max(0.0, 1.0 - dot(lsB, lsB))));".into(),
+        "    }".into(),
+        format!("    vec3 lsW = pow(abs(lsN), vec3({:.1}));", f64::from(SHARPNESS)),
+        "    lsW /= lsW.x + lsW.y + lsW.z;".into(),
+        format!("    lsW = max(lsW - {BLEND_SIDE_FLOOR:.2}, 0.0);"),
+        "    lsW /= lsW.x + lsW.y + lsW.z;".into(),
+        format!(
+            "    highp vec2 lsUV = (lsWorld.xy - vec2(lsTileX, lsTileY)) / {TILE_METRES:.1} * ((lsMapN - 1.0) / lsMapN) + 0.5 / lsMapN;"
+        ),
+        format!("    vec4 lsSa = texture2D(texUnit8, lsUV) * {:.4} + {:.4};", hi - lo, lo),
+    ];
+    if n > 4 {
+        body.push(format!("    vec4 lsSb = texture2D(texUnit9, lsUV) * {:.4} + {:.4};", hi - lo, lo));
+    }
+    // The scores: an array the loops below index.
+    body.push(format!("    float lsS[{n}];"));
+    let ch = ["x", "y", "z", "w"];
+    for k in 0..n {
+        let v = if k < 4 { "lsSa" } else { "lsSb" };
+        body.push(format!("    lsS[{k}] = {k}.0 < lsCount ? {v}.{} : -10.0;", ch[k % 4]));
+    }
+    body.extend(
+        [
+            "    // Partners: the heaviest's is the second, everyone else's the heaviest; their light and dark move a broken edge's score.",
+            "    float lsS1 = -20.0, lsS2 = -20.0, lsMf = 0.0, lsMs = 0.0, lsFirst = -1.0;",
+        ]
+        .map(str::to_string),
+    );
+    for k in 0..n {
+        body.push(format!("    if (lsS[{k}] > lsS1) {{ lsS2 = lsS1; lsMs = lsMf; lsS1 = lsS[{k}]; lsMf = lsL{k}; lsFirst = {k}.0; }}"));
+        body.push(format!("    else if (lsS[{k}] > lsS2) {{ lsS2 = lsS[{k}]; lsMs = lsL{k}; }}"));
+    }
+    // (A paint that can't show isn't read: on a soft edge one weighing nothing, else one far under the best. Where only one paint
+    // can show, light and dark change nothing.)
+    let read = |s: &str| format!("(lsSoft > 0.5 ? {s} > 0.0 : {s} > lsS1 - {BLEND_CUT:.2})");
+    body.push("    float lsNear = 0.0;".into());
+    body.push(format!("    for (int i = 0; i < {n}; i++) lsNear += {} ? 1.0 : 0.0;", read("lsS[i]")));
+    body.push("    bool lsWant = lsLum > 0.0 && lsNear > 1.5;".into());
+    // Each paint read is weighed in at once (on a broken or crisp edge a running softmax: the colours seen so far rescaled
+    // whenever a higher score comes), so no paint's colour is kept: a smaller shader.
+    body.extend(["    vec3 lsOut = vec3(0.0);", "    float lsTotal = 0.0, lsTop = -10000.0, lsY = 0.0;"].map(str::to_string));
+    for (k, u) in BLEND_UNITS[..n].iter().enumerate() {
+        body.extend([
+            format!("    if {}", read(&format!("lsS[{k}]"))),
+            "    {".into(),
+            format!("        vec3 c = lsPaint(texUnit{u}, lsWorld, lsW, lsM{k}, lsV{k}, lsWant, lsY);"),
+            format!("        float t = lsS[{k}];"),
+            "        if (lsSoft > 0.5)".into(),
+            "        {".into(),
+            "            lsOut += c * t;".into(),
+            "            lsTotal += t;".into(),
+            "        }".into(),
+            "        else".into(),
+            "        {".into(),
+            "            if (lsWant)".into(),
+            "            {".into(),
+            format!("                float other = lsFirst == {k}.0 ? lsMs : lsMf;"),
+            format!(
+                "                t += lsLum * (lsY - lsL{k}) * clamp((other - lsL{k}) / {:.4}, -1.0, 1.0);",
+                crate::generator::LUM_CONTRAST
+            ),
+            "            }".into(),
+            "            float top = max(lsTop, t);".into(),
+            "            float r = exp((lsTop - top) / lsTau);".into(),
+            "            float e = exp((t - top) / lsTau);".into(),
+            "            lsOut = lsOut * r + c * e;".into(),
+            "            lsTotal = lsTotal * r + e;".into(),
+            "            lsTop = top;".into(),
+            "        }".into(),
+            "    }".into(),
+        ]);
+    }
+    body.extend(["    FragmentColor.rgb = ApplyColorSpace(lsOut / max(lsTotal, 1e-6));".to_string(), "}".to_string()]);
+    let body: Vec<&str> = body.iter().map(String::as_str).collect();
+    let s = replace_line(&s, "fslit", "SetupStandardShaderInputs();", &body)?;
+    Ok(s)
+}
+
 /// The fade past the area's edge (m): from, to. The edge scenery reaches 50 m, as far as the client's scene covers.
 pub const FADE: [f32; 2] = [25.0, 50.0];
 
@@ -524,6 +705,32 @@ mod tests {
         assert!(tp.contains("uniform float lsVary;") && tp.contains(&crate::triplanar::varied_glsl()), "{tp}");
         // Blended by the mesh's tverts2 where it has them, else by the vertex normal.
         assert!(lines.contains(&"varying vec2 vLsBlend;".to_string()) && tp.contains("if (vLsBlend.x > 0.5)"), "{tp}");
+    }
+
+    #[test]
+    fn the_blend_shader_weighs_light_and_dark_from_the_blurred_texture() {
+        let fs = patch_fslit(FSLIT).unwrap();
+        for n in [4, 8] {
+            let bl = patch_blend(&fs, n).unwrap();
+            let lines = code(&bl);
+            let at = |l: &str| lines.iter().position(|x| x == l).unwrap_or_else(|| panic!("no `{l}` in\n{bl}"));
+            assert!(at("SetupStandardShaderInputs();") < at("FragmentColor.rgb = ApplyColorSpace(lsOut / max(lsTotal, 1e-6));"));
+            // Each paint drawn sharp, its light and dark read two levels blurrier in the same pass, the same cells (triplanar.rs).
+            assert!(bl.contains(&crate::triplanar::varied_glsl()) && bl.contains(&crate::triplanar::varied_glsl_lum(BLEND_LUM_BIAS)));
+            for (k, u) in BLEND_UNITS[..n].iter().enumerate() {
+                assert!(bl.contains(&format!("vec3 c = lsPaint(texUnit{u}, lsWorld, lsW, lsM{k}, lsV{k}, lsWant, lsY);")), "{bl}");
+                assert!(bl.contains(&format!("if (lsSoft > 0.5 ? lsS[{k}] > 0.0 : lsS[{k}] > lsS1 - {BLEND_CUT:.2})")), "{bl}");
+            }
+            // Light and dark are read only where two paints or more can show; a side of weight 0 isn't read.
+            assert!(bl.contains("bool lsWant = lsLum > 0.0 && lsNear > 1.5;") && bl.contains("if (w.z > 0.0) c += lsVariedL("), "{bl}");
+            assert!(bl.contains("t += lsLum * (lsY - lsL0) * clamp((other - lsL0) / "), "{bl}");
+            assert!(!bl.contains("dot(c, vec3(0.3, 0.59, 0.11)) / "), "never the sharp colour's luminance: it picks single texels");
+            // Units: 0 is stock's; 7 the shadow map; 8 and 9 the score maps; the eighth paint in 10.
+            assert_eq!(bl.contains("uniform sampler2D texUnit10;"), n == 8);
+            assert!(
+                !bl.contains("uniform sampler2D texUnit0;") && !bl.contains("uniform sampler2D texUnit7;\nuniform sampler2D texUnit7;")
+            );
+        }
     }
 
     #[test]

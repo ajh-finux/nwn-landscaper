@@ -219,7 +219,8 @@ impl Overhang {
     }
 
     /// Every halo tile, with its picture as a DDS and its material.
-    pub(super) fn textures(&self, painter: Option<&Painter>) -> Vec<(String, Vec<u8>, String)> {
+    pub(super) fn textures(&self, painter: Option<&Painter>) -> Vec<Vec<(String, mg_core::ResType, Vec<u8>)>> {
+        use mg_core::ResType;
         let (nx, ny, k) = (tiles_x() as i64, tiles_y() as i64, self.k);
         let tiles: Vec<(i64, i64)> = (-k..ny + k)
             .flat_map(|j| (-k..nx + k).map(move |i| (i, j)))
@@ -246,6 +247,30 @@ impl Overhang {
                 let s = |a: usize, b: usize| shade[b * SHADE + a];
                 (s(a, b) * (1.0 - tx) + s(a + 1, b) * tx) * (1.0 - ty) + (s(a, b + 1) * (1.0 - tx) + s(a + 1, b + 1) * tx) * ty
             };
+            let name = halo_name(i, j, k);
+            // Blended ground: score maps and the shade as a shadow map (texture7, as the shader raises it), drawn by `ls_blf_fs`.
+            if let Some((p, paints)) = painter.and_then(|p| p.blend_square(i, j).map(|m| (p, m))) {
+                let size = super::painter::maps_size(&paints);
+                let mut out = Vec::new();
+                let mut maps = Vec::new();
+                for (n, img) in p.score_maps_over(ox, oy, &paints, size).iter().enumerate() {
+                    let map = format!("{name}{}", ['b', 'c'][n]);
+                    out.push((map.clone(), ResType::TGA, super::painter::tga32(img)));
+                    maps.push(map);
+                }
+                const SHADE_MAP: u32 = 32;
+                let shade_map = paint::picture(SHADE_MAP, SHADE_MAP, |px, py| {
+                    let (u, v) = ((px as f32 + 0.5) / SHADE_MAP as f32, (py as f32 + 0.5) / SHADE_MAP as f32);
+                    let dark = 1.0 - (hm.chasm_depth(ox + u * TILE, oy + v * TILE) / heightmap::CHASM_DEPTH * 2.0).clamp(0.0, 1.0);
+                    [shade_at(u, v) * dark; 3]
+                });
+                let shade = format!("{name}l");
+                out.push((shade.clone(), ResType::DDS, paint::dds(&shade_map)));
+                let area = [tiles_x() as f32 * TILE, tiles_y() as f32 * TILE];
+                let mtr = super::painter::blend_mtr_over(p, [ox, oy], &paints, &maps, Some(&shade), Some(area));
+                out.push((name, ResType::MTR, mtr.into_bytes()));
+                return out;
+            }
             let size = halo_bake(i, j, nx, ny, hm.halo.as_ref().map_or([false; 4], |h| h.cuts));
             let colour = painter.map(|p| p.bake_square(ox, oy, size));
             let picture = paint::picture(size, size, |px, py| {
@@ -259,9 +284,8 @@ impl Overhang {
                 let s = shade_at(u, v) * dark;
                 c.map(|c| c * s)
             });
-            let name = halo_name(i, j, k);
             let mtr = fade_mtr(&name, "ls_fd_fs");
-            (name, paint::dds(&picture), mtr)
+            vec![(name.clone(), ResType::DDS, paint::dds(&picture)), (name, ResType::MTR, mtr.into_bytes())]
         })
     }
 
@@ -331,7 +355,7 @@ impl Overhang {
                 &local,
                 Some(&normals),
                 &uvs,
-                None,
+                (self.hm.ground() == crate::atmosphere::Ground::Blended).then_some(uvs.as_slice()),
                 None,
                 &faces,
                 &faces,

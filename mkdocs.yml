@@ -125,5 +125,6 @@ nav:
       - A desktop app: DESIGN-desktop-app.md
       - In a browser: DESIGN-web-demo.md
       - Soft paint: DESIGN-soft-paint.md
+      - Blended ground: DESIGN-blend-ground.md
       - The director's line: DESIGN-director-line.md
       - Normal maps for the ground: DESIGN-normal-maps.md

@@ -44,6 +44,12 @@ pub const SWITCHES: &[(&str, &str, Effect)] = {
         ("LS_NO_SURFACES", "walkmesh surfaces as grass and non-walkable only, not the painted surfaces", X),
         // The tiles' files.
         ("LS_BAKE", "pixels a side of each tile's baked texture (a power of two; default 512)", X),
+        (
+            "LS_BLEND_GROUND",
+            "`1` or `0`: every area's ground where textures meet blended in the game's shader, or baked, whatever the area chose (its `atmosphere.ground`)",
+            X,
+        ),
+        ("LS_BLEND_MAP", "pixels a side of each blended tile's score map (default 64)", X),
         ("LS_FULL_GROUND", "each tile's ground as the whole 0.5 m grid, not simplified where it is plain", X),
         ("LS_FULL_WALKMESH", "each tile's walkmesh as the plan made it, not simplified where it is plain", X),
         ("LS_GROUND_HEIGHT", "how far the simplified ground may stray from the grid, in metres (default 0.01)", X),

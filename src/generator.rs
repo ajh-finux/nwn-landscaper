@@ -33,12 +33,13 @@ mod tile;
 use self::analyse::start_point;
 pub(crate) use self::analyse::{START, check, describe, export, long_note, routes_work, sim_area};
 pub(crate) use self::entrance::{DOOR_MARK, door_mark};
-pub(crate) use self::generate::{generate, module_haks, our_haks};
+pub(crate) use self::generate::{generate, ground_report, module_haks, our_haks};
 pub(crate) use self::install::Before;
 use self::mdl::{
     Grid, Mapping, aabb_body, face_normal, grid, ground_blend, normal_z, num, terrain_mesh, trimesh, trimesh_full, trimesh_listed,
     trimesh_with,
 };
+pub(crate) use self::painter::SCORE_RANGE;
 use self::painter::{
     MINIMAP, Painter, SHADOW_MAP_FINE, bake_size, entrance_rock, minimap, mtr_name, shadow_kept, shadow_map, shadow_name, shadow_strength,
     tile_mtr,
@@ -46,6 +47,10 @@ use self::painter::{
 use self::plan::{CROSSING_LIMIT, choose_path_nodes, plan_digest, sim_area_of, simulate_all, tile_crossings_for, tile_mesh, walkmesh_raw};
 pub(crate) use self::plan::{Walk, area_plan, in_parallel, in_parallel_on, walkmesh};
 pub(crate) use self::progress::{Cancelled, cancel as cancel_export, json as export_progress, reset as reset_progress};
+/// A tile's side (m), for the shaders.
+pub(crate) const TILE_METRES: f32 = TILE;
+/// soft.rs's CONTRAST, for the blend shader.
+pub(crate) const LUM_CONTRAST: f32 = soft::CONTRAST;
 pub(crate) use self::terrain::{CLIFF_OVERRIDE, FLAT_OVERRIDE, RUGGED_OVERRIDE, blocked, height};
 use self::terrain::{TRANSITION, flat, ground_normal, in_void, render_point, rugged, tile_level};
 use self::tile::{crlf, set_file, surfaced, tile_model, tile_wok};
