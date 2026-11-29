@@ -349,7 +349,10 @@ scripted player ran through three crossings, east, back west and north over the 
 facing on; the ground, the road and the water met at each cut with no step or gap. It showed one thing: the halo's 128 px
 pictures, right at a cut, read as a soft band beside the tiles. **Changed with step 4:** the ring of halo tiles touching the area
 is baked at the area's own size (512 px), the rest stays at 128; that ring is seen as close as the tiles, and with it the cut no
-longer shows. A 16 by 16 piece's hak grew 11 MB.
+longer shows. A 16 by 16 piece's hak grew 11 MB. **2026-11-29:** beside an area's outer edge that ring went to 256 px: in game
+shots of a road leaving the grassland showcase, 256 px showed no line and only a slightly softer road up close, 128 px the band
+again; the grassland's hak is 8.5 MB smaller. Beside a cut it stays at the area's size: a low camera 2.5 m from a cut saw a
+soft line at 256 px. A piece's header says which sides are cuts (`haloCuts`).
 
 ### 4. Tile levels and path nodes
 

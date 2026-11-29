@@ -37,6 +37,8 @@
 //! paint and chasm grids are then `width + 2 * halo` by `height + 2 * halo` samples, the area in their middle, and the chasm runs and
 //! water bodies' samples count in that grid. Its ground is read for the area's normals, shade, chasm rims, ceilings and edge
 //! scenery, and never built into tiles. Objects may stand on it (the neighbour's trees); things and entrances may not.
+//! `"haloCuts": [true, false, false, false]` (a canvas's pieces) says which sides (i below 0, past the area, j below 0, past
+//! it) are cuts, ground a player crosses onto: their edge scenery is drawn as sharp as the area.
 //!
 //! Tag prefix, optional: `"tagPrefix": "rivl"`, what the tags the engine gives start with (entrance doors `<prefix>_ent<id>`,
 //! object-mode placeables `<prefix>_p<id>`) in place of the area's name: a canvas's pieces share the canvas's, so a re-cut that moves
@@ -246,6 +248,9 @@ pub struct Halo {
     pub rim: Vec<f32>,
     /// Each sample's ceiling; empty: the flat roof, if any.
     pub ceiling: Vec<f32>,
+    /// Which sides (i below 0, i past the area, j below 0, j past it) are a canvas's cut, ground a player crosses onto: the
+    /// header's `haloCuts`. The other sides are past the canvas's or the area's own edge.
+    pub cuts: [bool; 4],
 }
 
 /// The grids samples are read from: the halo's when there is one, else the area's (`n` 0).
@@ -421,6 +426,7 @@ pub(crate) fn read(json_path: &Path) -> Result<Arc<Heightmap>> {
         water: water.clone(),
         rim: rim.clone(),
         ceiling: ceiling.clone(),
+        cuts: std::array::from_fn(|k| j["haloCuts"][k].as_bool().unwrap_or(false)),
     });
     let (data, materials, blend, water, rim, ceiling) = (
         cut_out(&data, n, width, height),
