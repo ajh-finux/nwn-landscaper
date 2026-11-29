@@ -69,3 +69,20 @@ jobs:
       - name: Test
         if: needs.changes.outputs.code == 'true'
         run: cargo test --workspace --locked --no-fail-fast
+      # `landscaper export` of an area file as the editor saves it sends the server what the editor's Export does: the engine's
+      # request (src/editor_area.rs) against the editor's own (its export.js, at the head of its main), for every showcase area.
+      - if: runner.os == 'Linux' && needs.changes.outputs.code == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: plenarius/nwn-landscaper-web
+          path: nwn-landscaper-web
+          persist-credentials: false
+      - if: runner.os == 'Linux' && needs.changes.outputs.code == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: The editor's export request
+        if: runner.os == 'Linux' && needs.changes.outputs.code == 'true'
+        env:
+          LANDSCAPER_WEB: nwn-landscaper-web
+        run: cargo build --locked --bin landscaper && node scripts/check-editor-request.mjs target/debug/landscaper

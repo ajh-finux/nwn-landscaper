@@ -81,14 +81,16 @@ pub enum Command {
         /// Where the import goes, and where `export <DIR>/<NAME>.json` finds it [default: the exports folder in the data folder]
         dir: Option<PathBuf>,
     },
-    /// Export a saved area (its .json): its hak into the user folder's hak/, its module into modules/
+    /// Export an area file as the editor's Export does: its hak into the user folder's hak/, its module into modules/
     Export {
-        /// The area's file, as the editor saves it
+        /// The area's file: as the editor keeps it (in the data folder's areas/, or File → Download area), or an export's
+        /// header (`<name>.json` in the exports folder)
         area: PathBuf,
     },
-    /// Check a saved area without exporting it: a summary and its warnings (the whole report with --json)
+    /// Check an area file as the editor's Check paths does: a summary and its warnings (the whole report with --json)
     Check {
-        /// The area's file, as the editor saves it
+        /// The area's file: as the editor keeps it (in the data folder's areas/, or File → Download area), or an export's
+        /// header (`<name>.json` in the exports folder)
         area: PathBuf,
         /// Print the whole report as JSON instead
         #[arg(long)]
@@ -134,6 +136,11 @@ pub enum Command {
         /// Only these pieces (by name)
         pieces: Vec<String>,
     },
+
+    /// Print the request the editor's Export sends for an area file it saved (JSON: its query and its body in base64), for
+    /// scripts/check-editor-request.mjs
+    #[command(hide = true)]
+    EditorRequest { area: PathBuf },
 
     // The research commands: listed in RESEARCH above.
     #[command(hide = true)]

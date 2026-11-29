@@ -289,6 +289,15 @@ pub(crate) fn canvas_export(name: &str, pieces: &[String], check: bool) -> Resul
     canvases::export(name, pieces, check, &|_| {})
 }
 
+/// Exports (with `check`, checks) `saved`, an area file as the editor saves it, exactly as the editor's Export (Check paths)
+/// does: the request it would send ([`crate::editor_area::request`]), answered as `POST /api/export` answers it (the command
+/// line's `export` and `check` of an editor's file).
+pub(crate) fn export_saved(saved: &str, check: bool) -> Result<serde_json::Value> {
+    let r = crate::editor_area::request(saved)?;
+    let _job = job();
+    export::export_request(&r.query, &r.body, check)
+}
+
 fn job() -> std::sync::MutexGuard<'static, ()> {
     static JOB: std::sync::Mutex<()> = std::sync::Mutex::new(());
     JOB.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
