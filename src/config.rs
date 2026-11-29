@@ -26,7 +26,8 @@
 //!   through (docs/REVIEW-SERVICE.md); see [`review_service`].
 //! - `LANDSCAPER_HAKS` (or `--haks`): the haks the editor's placeables, models, blueprints and textures come from, in the
 //!   module's order, or `module` for the module checkout's own list; see [`haks`]. Default: on a team server the module's hak
-//!   list from the review service, else none (the game's own).
+//!   list from the review service, else the list the builder set in the editor (kept in the settings file, see
+//!   [`crate::haks`]), else none (the game's own).
 //! - `LANDSCAPER_GAME`: `none` when the install the engine is given holds none of the game's files (the web demo's stand-in,
 //!   until the visitor gives it their game folder): `/api/me` says so, and the editor's panels that need the game say why they
 //!   are empty; see [`has_game`].
@@ -126,14 +127,28 @@ pub fn haks() -> Haks {
     haks_from(given().haks.clone().or_else(|| var(HAKS)).as_deref())
 }
 
-/// A hak setting's value: hak names separated by commas or spaces (`.hak` may be added), or `module`. Blank is unset.
+/// What set the editor's haks over the settings file's list, which the editor writes: `--haks`, else the environment's
+/// `LANDSCAPER_HAKS`. None when the file's list (or none) is what counts.
+pub fn haks_fixed() -> Option<&'static str> {
+    if given().haks.is_some() {
+        Some("--haks")
+    } else if std::env::var(HAKS).is_ok_and(|v| !v.trim().is_empty()) {
+        Some(HAKS)
+    } else {
+        None
+    }
+}
+
+/// A hak setting's value: hak names separated by commas or new lines (`.hak` may be added), or `module`. Blank is unset. A
+/// value with neither is split at spaces too, as before; with them, a name may have a space in it, as a module's hak may.
 pub fn haks_from(v: Option<&str>) -> Haks {
     let Some(v) = v.map(str::trim).filter(|v| !v.is_empty()) else { return Haks::Unset };
     if v.eq_ignore_ascii_case("module") {
         return Haks::Module;
     }
+    let lines = v.contains([',', '\n']);
     let mut out: Vec<String> = Vec::new();
-    for name in v.split([',', ' ', '\t', '\n']).map(str::trim).filter(|n| !n.is_empty()) {
+    for name in v.split(|c: char| matches!(c, ',' | '\n') || (!lines && c.is_whitespace())).map(str::trim).filter(|n| !n.is_empty()) {
         let name = if name.to_ascii_lowercase().ends_with(".hak") { &name[..name.len() - 4] } else { name };
         if !out.iter().any(|h| h.eq_ignore_ascii_case(name)) {
             out.push(name.to_string());
@@ -639,10 +654,13 @@ mod tests {
         assert_eq!(haks_from(Some("  ")), Haks::Unset);
         assert_eq!(haks_from(Some("module")), Haks::Module);
         assert_eq!(haks_from(Some(" Module ")), Haks::Module);
-        // The module's order, first highest; `.hak` dropped, a name given twice kept once (the first), commas or spaces between.
-        assert_eq!(haks_from(Some("my_plc, my_tex.hak,my_plc  extra.HAK")), list(&["my_plc", "my_tex", "extra"]));
-        assert_eq!(haks_from(Some("a\nb\tc")), list(&["a", "b", "c"]));
+        // The module's order, first highest; `.hak` dropped, a name given twice kept once (the first), commas between.
+        assert_eq!(haks_from(Some("my_plc, my_tex.hak,my_plc,  extra.HAK")), list(&["my_plc", "my_tex", "extra"]));
+        assert_eq!(haks_from(Some("a\nb\nc")), list(&["a", "b", "c"]));
         assert_eq!(haks_from(Some(",, ,")), list(&[]));
+        // Without commas or new lines, spaces separate; with them, a name keeps its spaces (a module's hak may have them).
+        assert_eq!(haks_from(Some("a b\tc")), list(&["a", "b", "c"]));
+        assert_eq!(haks_from(Some("My Cacti,cep2_top")), list(&["My Cacti", "cep2_top"]));
     }
 
     #[test]

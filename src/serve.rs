@@ -14,6 +14,7 @@ mod canvases;
 mod dialogs;
 mod export;
 mod files;
+mod haks;
 mod import;
 mod open_files;
 mod packs;
@@ -580,9 +581,10 @@ struct Ask<'a> {
 
 /// The API's areas, asked in turn: each answers the requests that are its own and returns `None` for the rest. No two
 /// match the same request; anything left is a file of the editor (GET) or refused with 405.
-const ROUTES: [fn(&mut Ask<'_>) -> Option<Answer>; 13] = [
+const ROUTES: [fn(&mut Ask<'_>) -> Option<Answer>; 14] = [
     team::route,
     app::route,
+    haks::route,
     packs::route,
     skies::route,
     areas::route,
