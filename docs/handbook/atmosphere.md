@@ -58,7 +58,7 @@ The sky is chosen here only: **Area settings** has no sky of its own.
 (5 and 0.9 m to start; the game's rural tileset has 5 and 1.2). It grows on ground painted with a Grass texture only, so a track
 of earth or gravel through a meadow stays bare. Off by default. Players see it when their game's grass setting is on.
 
-## Ground and download
+## Ground where textures meet
 
 How the ground where textures meet is drawn (baked or blended) and **Smaller download** moved to the
 [Export settings](export.md#export-settings) dialog, which **Export to NWN** opens: they change what the export builds, not how
