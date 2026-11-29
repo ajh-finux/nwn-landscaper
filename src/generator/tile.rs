@@ -11,9 +11,9 @@ use super::{
     ENTRANCE_DARK, Grid, MAT_DEEP_WATER, MAT_GRASS, MAT_NONWALK, MAT_WATER, Mapping, Painter, RENDER_STEP, TILE, TRANSITION, VOID_BELOW,
     WALKABLE_NZ, WATER_METRES, Walk, aabb_body, baked_name, edge, entrance, entrance_rock, face_normal, grid, ground_blend, ground_normal,
     height, minimap_name, mtr_name, normal_z, num, render_point, shadow_name, split, terrain_mesh, tile_level, tile_mtr, tile_name,
-    tiles_x, tiles_y, tileset_name, trimesh, trimesh_full, trimesh_listed, trimesh_with,
+    tiles_x, tiles_y, tileset_name, trimesh, trimesh_full, trimesh_with,
 };
-use super::{overhang, simplify};
+use super::{mdl, overhang, simplify};
 use crate::{ambience, heightmap, objects, paint, shared, triplanar};
 
 /// How high a tile's two main lights hang over its highest ground (m), as the stock tiles' do over theirs.
@@ -347,51 +347,15 @@ pub(super) fn tile_model(
             trimesh_with(&mut s, &format!("{name}_e{k}dark"), name, ENTRANCE_DARK, "", &back, &back.tris, |v| [v[0], v[1]]);
         }
     }
-    // Baked objects: each one's triangles in this tile, by texture.
+    // Baked objects: their triangles in this tile, one node a look.
     if let Some(scene) = objects::scene() {
         let (x0, y0) = (tx as f32 * TILE, ty as f32 * TILE);
-        let (x1, y1) = (x0 + TILE, y0 + TILE);
-        let mut node = 0;
-        for o in scene.objects.iter().filter(|o| o.baked && !o.halo && o.max[0] > x0 && o.min[0] < x1 && o.max[1] > y0 && o.min[1] < y1) {
-            for (k, (texture, first, count, hint)) in o.groups.iter().enumerate() {
-                // Each texture's triangles in two nodes: the solid part, then the part that fades, cut flat between them.
-                let mut parts: [(Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<[f32; 3]>); 2] = Default::default();
-                let cut = fade_cut(o.min[2], o.max[2]);
-                let smooth = !o.normals.is_empty();
-                for t in *first..first + count {
-                    let tri = [o.positions[3 * t], o.positions[3 * t + 1], o.positions[3 * t + 2]];
-                    let uv = [o.uvs[3 * t], o.uvs[3 * t + 1], o.uvs[3 * t + 2]];
-                    let nrm = if smooth { [o.normals[3 * t], o.normals[3 * t + 1], o.normals[3 * t + 2]] } else { [[0.0; 3]; 3] };
-                    let piece = (tri, uv, nrm);
-                    let (below, above) = cut.map_or_else(|| (vec![piece], Vec::new()), |z| objects::split_at_height(piece, z));
-                    for (side, pieces) in [below, above].into_iter().enumerate() {
-                        let (verts, uvs, normals) = &mut parts[side];
-                        for piece in pieces {
-                            for (p, u, n) in objects::clip(piece, x0, x1, y0, y1) {
-                                verts.extend(p.map(|v| [v[0] - ox, v[1] - oy, v[2] - base]));
-                                uvs.extend(u);
-                                normals.extend(n);
-                            }
-                        }
-                    }
-                }
-                for (fading, (verts, uvs, normals)) in parts.iter().enumerate() {
-                    if verts.is_empty() {
-                        continue;
-                    }
-                    let mut props = if *hint != 0 { format!("  transparencyhint {hint}\n") } else { String::new() };
-                    if fading == 1 {
-                        props.push_str("  tilefade 1\n");
-                    }
-                    // (a glowing mesh keeps its glow: crystals, mushrooms, embers)
-                    if let Some(c) = o.glow.get(k).filter(|c| c.iter().any(|&x| x > 0.0)) {
-                        let _ = writeln!(props, "  selfillumcolor {} {} {}", num(c[0]), num(c[1]), num(c[2]));
-                    }
-                    trimesh_listed(&mut s, &format!("{name}_o{node}"), name, texture, &props, verts, uvs, smooth.then_some(&normals[..]));
-                    node += 1;
-                }
-            }
-        }
+        let inside = scene
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| !o.halo && o.max[0] > x0 && o.min[0] < x0 + TILE && o.max[1] > y0 && o.min[1] < y0 + TILE);
+        baked_nodes(&mut s, name, inside, [x0, y0], [ox, oy, base], mdl::Batches::new());
     }
     if let Some(water) = water_surface(tx, ty) {
         let (wtex, wprops) = super::water_mesh();
@@ -415,6 +379,51 @@ pub(super) fn tile_model(
     }
     let _ = writeln!(s, "donemodel {name}");
     s
+}
+
+/// The baked ones of `list` (by their index in the scene) clipped to the tile whose low corner is `corner`, written as
+/// `{name}_o{n}` nodes, moved by `origin`, gathered by `batches`. A tall model's crown, cut flat over its trunk, fades.
+fn baked_nodes<'a>(
+    s: &mut String,
+    name: &str,
+    list: impl Iterator<Item = (usize, &'a objects::Placed)>,
+    [x0, y0]: [f32; 2],
+    [ox, oy, base]: [f32; 3],
+    mut batches: mdl::Batches,
+) {
+    let (x1, y1) = (x0 + TILE, y0 + TILE);
+    for (i, o) in list.filter(|(_, o)| o.baked) {
+        let cut = fade_cut(o.min[2], o.max[2]);
+        let smooth = !o.normals.is_empty();
+        for (k, (texture, first, count, hint)) in o.groups.iter().enumerate() {
+            // The solid part, then the part that fades.
+            let mut parts: [mdl::Batch; 2] = Default::default();
+            for t in *first..first + count {
+                let tri = [o.positions[3 * t], o.positions[3 * t + 1], o.positions[3 * t + 2]];
+                let uv = [o.uvs[3 * t], o.uvs[3 * t + 1], o.uvs[3 * t + 2]];
+                let nrm = if smooth { [o.normals[3 * t], o.normals[3 * t + 1], o.normals[3 * t + 2]] } else { [[0.0; 3]; 3] };
+                let piece = (tri, uv, nrm);
+                let (below, above) = cut.map_or_else(|| (vec![piece], Vec::new()), |z| objects::split_at_height(piece, z));
+                for (part, pieces) in parts.iter_mut().zip([below, above]) {
+                    for piece in pieces {
+                        for (p, u, n) in objects::clip(piece, x0, x1, y0, y1) {
+                            part.verts.extend(p.map(|v| [v[0] - ox, v[1] - oy, v[2] - base]));
+                            part.uvs.extend(u);
+                            if smooth {
+                                part.normals.extend(n);
+                            }
+                        }
+                    }
+                }
+            }
+            for (fade, part) in [false, true].into_iter().zip(parts) {
+                if !part.verts.is_empty() {
+                    batches.get(i, k, mdl::Look::new(texture, *hint, fade, o.glow.get(k), smooth)).append(part);
+                }
+            }
+        }
+    }
+    batches.write(s, &format!("{name}_o"), &mut 0, name, |_| String::new());
 }
 
 /// What a face of a tile's ground is drawn as.
@@ -679,6 +688,72 @@ mod tests {
         assert!(below.iter().any(|(p, u, _)| p.iter().zip(u).any(|(p, u)| p[2] == 14.0 && (u[0] - t).abs() < 1e-5)));
         // And normals: all up, so every cut corner's is up too.
         assert!(below.iter().chain(&above).all(|(.., n)| n.iter().all(|n| *n == [0.0, 0.0, 1.0])));
+    }
+
+    /// A placed copy of a small model of four meshes: two of texture `fern` (solid), one of `leaf` (see-through) and one of `fern`
+    /// see-through, each two triangles, standing at (x, y) in the first tile.
+    fn fern(x: f32, y: f32) -> objects::Placed {
+        let mut positions = Vec::new();
+        for m in 0..4 {
+            let z = m as f32 * 0.1;
+            for [a, b, c] in [[[0.0, 0.0], [0.3, 0.0], [0.0, 0.3]], [[0.3, 0.0], [0.3, 0.3], [0.0, 0.3]]] {
+                positions.extend([a, b, c].map(|p: [f32; 2]| [x + p[0], y + p[1], z]));
+            }
+        }
+        objects::Placed {
+            uvs: positions.iter().map(|p| [p[0], p[1]]).collect(),
+            normals: Vec::new(),
+            groups: vec![("fern".into(), 0, 2, 0), ("leaf".into(), 2, 2, 1), ("fern".into(), 4, 2, 0), ("fern".into(), 6, 2, 1)],
+            glow: Vec::new(),
+            footprint: Vec::new(),
+            min: [x, y, 0.0],
+            max: [x + 0.3, y + 0.3, 0.3],
+            baked: true,
+            halo: false,
+            what: String::new(),
+            model: [0; 20],
+            positions,
+        }
+    }
+
+    #[test]
+    fn a_tiles_baked_copies_of_a_many_mesh_model_are_one_node_a_look() {
+        let copies: Vec<objects::Placed> = (0..12).map(|k| fern(0.5 + (k % 4) as f32 * 2.0, 0.5 + (k / 4) as f32 * 3.0)).collect();
+        let write = |apart: bool| {
+            let mut s = String::new();
+            baked_nodes(&mut s, "t", copies.iter().enumerate(), [0.0, 0.0], [5.0, 5.0, 0.0], mdl::Batches::apart(apart));
+            s
+        };
+        let faces = |s: &str| s.lines().filter_map(|l| l.trim().strip_prefix("faces ")).map(|n| n.parse::<usize>().unwrap()).sum::<usize>();
+        let merged = write(false);
+        // fern solid, fern see-through, leaf see-through.
+        assert_eq!(merged.matches("node trimesh ").count(), 3, "{merged}");
+        assert_eq!(merged.matches("bitmap fern").count(), 2);
+        assert_eq!(merged.matches("transparencyhint 1").count(), 2);
+        assert_eq!(faces(&merged), 12 * 8, "every triangle kept");
+        // LS_SCATTER_NODES: each copy's each mesh, as before.
+        let apart = write(true);
+        assert_eq!(apart.matches("node trimesh ").count(), 12 * 4);
+        assert_eq!(faces(&apart), 12 * 8);
+    }
+
+    #[test]
+    fn a_merged_node_past_the_vertex_limit_is_split_between_triangles() {
+        let mut b = mdl::Batches::apart(false);
+        let n = mdl::NODE_VERTICES / 3 + 10;
+        let part = b.get(0, 0, mdl::Look::new("fern", 0, false, None, false));
+        for t in 0..n {
+            let x = t as f32;
+            part.verts.extend([[x, 0.0, 0.0], [x + 0.5, 0.0, 0.0], [x, 1.0, 0.0]]);
+            part.uvs.extend([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
+        }
+        let mut s = String::new();
+        let mut node = 0;
+        b.write(&mut s, "t_o", &mut node, "t", |_| String::new());
+        assert_eq!(node, 2, "two nodes");
+        let verts: Vec<usize> = s.lines().filter_map(|l| l.trim().strip_prefix("verts ")).map(|n| n.parse().unwrap()).collect();
+        assert!(verts.iter().all(|&v| v <= mdl::NODE_VERTICES), "{verts:?}");
+        assert_eq!(verts.iter().sum::<usize>(), 3 * n);
     }
 
     #[test]

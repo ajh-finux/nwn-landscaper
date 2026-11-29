@@ -18,7 +18,6 @@
 //!   edge, so the scenery's end meets the background instead of stopping.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -434,7 +433,8 @@ impl Overhang {
         // Card triangles by model: the sides and the tops, each one node.
         let mut sides: BTreeMap<usize, (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>)> = BTreeMap::new();
         let mut tops: BTreeMap<usize, (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>)> = BTreeMap::new();
-        let mut node = 0;
+        // The rest as their models, one node a look.
+        let mut models = mdl::Batches::new();
         for &i in list {
             let (Some(o), Some(p)) = (scene.objects.get(i), self.hm.objects.get(i)) else { continue };
             if let Some((a, n)) = self.atlases.get(&p.model).filter(|_| past(&self.hm, p.x, p.y) >= CARD_FROM) {
@@ -455,31 +455,24 @@ impl Overhang {
                 continue;
             }
             self.counts.model_trees.fetch_add(1, Ordering::Relaxed);
+            let smooth = !o.normals.is_empty();
             for (k, (texture, first, count, hint)) in o.groups.iter().enumerate() {
-                let (mut verts, mut uvs) = (Vec::new(), Vec::new());
-                for t in *first..first + count {
-                    for c in 0..3 {
-                        let v = o.positions[3 * t + c];
-                        verts.push([v[0] - ox, v[1] - oy, v[2] - base]);
-                        uvs.push(o.uvs[3 * t + c]);
-                    }
-                }
-                let normals = (!o.normals.is_empty()).then(|| &o.normals[3 * first..3 * (first + count)]);
-                if verts.is_empty() {
+                if *count == 0 {
                     continue;
                 }
-                self.counts.trees.fetch_add(verts.len() / 3, Ordering::Relaxed);
-                let mut props = if *hint != 0 { format!("  transparencyhint {hint}\n") } else { String::new() };
-                if let Some(c) = o.glow.get(k).filter(|c| c.iter().any(|&x| x > 0.0)) {
-                    let _ = writeln!(props, "  selfillumcolor {} {} {}", num(c[0]), num(c[1]), num(c[2]));
+                let b = models.get(i, k, mdl::Look::new(texture, *hint, false, o.glow.get(k), smooth));
+                let corners = 3 * first..3 * (first + count);
+                b.verts.extend(o.positions[corners.clone()].iter().map(|v| [v[0] - ox, v[1] - oy, v[2] - base]));
+                b.uvs.extend_from_slice(&o.uvs[corners.clone()]);
+                if smooth {
+                    b.normals.extend_from_slice(&o.normals[corners]);
                 }
-                if let Some(m) = self.materials.get(&texture.to_ascii_lowercase()) {
-                    let _ = writeln!(props, "  materialname {m}");
-                }
-                mdl::trimesh_listed(s, &format!("{name}_ht{node}"), name, texture, &props, &verts, &uvs, normals);
-                node += 1;
+                self.counts.trees.fetch_add(*count, Ordering::Relaxed);
             }
         }
+        models.write(s, &format!("{name}_ht"), &mut 0, name, |look| {
+            self.materials.get(&look.texture.to_ascii_lowercase()).map_or_else(String::new, |m| format!("  materialname {m}\n"))
+        });
         for (top, map) in [(false, sides), (true, tops)] {
             for (n, (verts, normals, uvs)) in map {
                 let Some(model) = self.atlases.iter().find(|(_, (_, m))| *m == n).map(|(model, _)| model) else { continue };

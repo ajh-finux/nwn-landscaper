@@ -30,13 +30,13 @@ images:
   - [docs/assets/vault/ui-8-picker.webp, "File, Open a showcase"]
   # Showcase stills (docs/assets/showcase), converted to JPEG on upload: the Vault takes no WebP. Each caption ends with its
   # size line from index.json (scripts/measure-showcase.mjs): change them together.
-  - [docs/assets/showcase/lake-valley-camp-night.webp, "A lake valley at nightfall: 16 × 16 tiles (160 × 160 m) · 82 MB hak · 292 baked objects"]
-  - [docs/assets/showcase/canyon-glide.webp, "A canyon in golden light: 16 × 12 tiles (160 × 120 m) · 48 MB hak · 125 baked objects"]
+  - [docs/assets/showcase/lake-valley-camp-night.webp, "A lake valley at nightfall: 16 × 16 tiles (160 × 160 m) · 80 MB hak · 292 baked objects"]
+  - [docs/assets/showcase/canyon-glide.webp, "A canyon in golden light: 16 × 12 tiles (160 × 120 m) · 47 MB hak · 125 baked objects"]
   - [docs/assets/showcase/snowy-pass-cliffs.webp, "A snowy mountain pass at dawn: 16 × 14 tiles (160 × 140 m) · 68 MB hak · 117 baked objects"]
-  - [docs/assets/showcase/forest-stream.webp, "A forest stream: 16 × 16 tiles (160 × 160 m) · 329 MB hak · 4,896 baked objects"]
-  - [docs/assets/showcase/swamp-channel.webp, "A gloomy swamp: 16 × 16 tiles (160 × 160 m) · 350 MB hak · 4,766 baked objects"]
+  - [docs/assets/showcase/forest-stream.webp, "A forest stream: 16 × 16 tiles (160 × 160 m) · 287 MB hak · 4,896 baked objects"]
+  - [docs/assets/showcase/swamp-channel.webp, "A gloomy swamp: 16 × 16 tiles (160 × 160 m) · 318 MB hak · 4,766 baked objects"]
   - [docs/assets/showcase/dunes-sunset.webp, "A dune desert at sunset: 16 × 16 tiles (160 × 160 m) · 57 MB hak · 100 baked objects"]
-  - [docs/assets/showcase/cave-ramp-brazier.webp, "A cave descent: 12 × 10 tiles (120 × 100 m) · 38 MB hak · 240 baked objects"]
+  - [docs/assets/showcase/cave-ramp-brazier.webp, "A cave descent: 12 × 10 tiles (120 × 100 m) · 37 MB hak · 240 baked objects"]
   - [docs/assets/showcase/plains-crest.webp, "Rolling grassland: 16 × 16 tiles (160 × 160 m) · 53 MB hak · 334 baked objects"]
 files:
   - release: app

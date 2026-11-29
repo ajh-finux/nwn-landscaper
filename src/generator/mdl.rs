@@ -3,7 +3,7 @@
 
 //! Writing ASCII models: a tile's grid of vertices and the trimesh and walkmesh nodes made from it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use super::{TILE, TRANSITION, WALKABLE_NZ, Walk, ground_normal, height, render_point, tile_level};
@@ -142,25 +142,140 @@ pub(super) fn trimesh_listed(
     let _ = writeln!(out, "endnode");
 }
 
-/// The corners `verts`, `uvs` and `normals` (one each a corner) as vertices: each corner's vertex, and the corner each vertex is
-/// first listed at. Equal as the compiler compares them: exactly, -0 as 0.
-fn merged(verts: &[[f32; 3]], uvs: &[[f32; 2]], normals: Option<&[[f32; 3]]>) -> (Vec<u32>, Vec<usize>) {
+/// Corner `k` of `verts`, `uvs` and `normals` as the compiler compares vertices: exactly, -0 as 0.
+fn corner(verts: &[[f32; 3]], uvs: &[[f32; 2]], normals: Option<&[[f32; 3]]>, k: usize) -> ([u32; 3], [u32; 2], [u32; 3]) {
     let bits = |x: f32| if x == 0.0 { 0 } else { x.to_bits() };
+    (verts[k].map(bits), uvs[k].map(bits), normals.map_or([0; 3], |n| n[k].map(bits)))
+}
+
+/// The corners `verts`, `uvs` and `normals` (one each a corner) as vertices: each corner's vertex, and the corner each vertex is
+/// first listed at. Equal as the compiler compares them ([`corner`]).
+fn merged(verts: &[[f32; 3]], uvs: &[[f32; 2]], normals: Option<&[[f32; 3]]>) -> (Vec<u32>, Vec<usize>) {
     let mut index: HashMap<([u32; 3], [u32; 2], [u32; 3]), u32> = HashMap::with_capacity(verts.len());
     let mut first = Vec::new();
-    let corners = verts
-        .iter()
-        .zip(uvs)
-        .enumerate()
-        .map(|(k, (v, t))| {
-            let n = normals.map_or([0; 3], |n| n[k].map(bits));
-            *index.entry((v.map(bits), t.map(bits), n)).or_insert_with(|| {
+    let corners = (0..verts.len())
+        .map(|k| {
+            *index.entry(corner(verts, uvs, normals, k)).or_insert_with(|| {
                 first.push(k);
                 first.len() as u32 - 1
             })
         })
         .collect();
     (corners, first)
+}
+
+/// The most vertices one node of baked objects gets. A compiled mesh counts its vertices in 16 bits (nwn-mdl-spec binary.md), and
+/// the game may clone each once for its tangent's handedness (engine/behaviour.md E10): half, to be safe.
+pub(super) const NODE_VERTICES: usize = 32_000;
+
+/// How a baked object's mesh draws: what it shares a node with other objects' meshes by. (Its model's other node properties don't
+/// reach the bake: nwn-bake keeps a mesh's texture and transparency, and models.rs its glow and normals.)
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Look {
+    pub(super) texture: String,
+    pub(super) hint: u32,
+    /// A crown over the cut ([`super::tile`]'s `fade_cut`): `tilefade 1`, hidden when it hides the player.
+    pub(super) fade: bool,
+    /// Its self-illumination colour's bits; zero: none.
+    pub(super) glow: [u32; 3],
+    /// With the model's normals (else each face its own).
+    pub(super) smooth: bool,
+}
+
+impl Look {
+    pub(super) fn new(texture: &str, hint: u32, fade: bool, glow: Option<&[f32; 3]>, smooth: bool) -> Self {
+        let glow = glow.filter(|c| c.iter().any(|&x| x > 0.0)).map_or([0; 3], |c| c.map(f32::to_bits));
+        Look { texture: texture.to_string(), hint, fade, glow, smooth }
+    }
+
+    /// Its node properties, before the bitmap.
+    pub(super) fn props(&self) -> String {
+        let mut props = if self.hint != 0 { format!("  transparencyhint {}\n", self.hint) } else { String::new() };
+        if self.fade {
+            props.push_str("  tilefade 1\n");
+        }
+        // (a glowing mesh keeps its glow: crystals, mushrooms, embers)
+        if self.glow != [0; 3] {
+            let c = self.glow.map(f32::from_bits);
+            let _ = writeln!(props, "  selfillumcolor {} {} {}", num(c[0]), num(c[1]), num(c[2]));
+        }
+        props
+    }
+}
+
+/// Triangles of one [`Look`]: three corners each, with their texture coordinates and (when smooth) normals.
+#[derive(Default)]
+pub(super) struct Batch {
+    pub(super) verts: Vec<[f32; 3]>,
+    pub(super) uvs: Vec<[f32; 2]>,
+    pub(super) normals: Vec<[f32; 3]>,
+}
+
+impl Batch {
+    pub(super) fn append(&mut self, mut other: Batch) {
+        self.verts.append(&mut other.verts);
+        self.uvs.append(&mut other.uvs);
+        self.normals.append(&mut other.normals);
+    }
+}
+
+/// A tile's baked objects, gathered into one node a [`Look`]: the game draws each node at least once, so a forest of ferns of 20
+/// meshes each is thousands of draws a tile written as they come. `LS_SCATTER_NODES` keeps each object's each mesh its own node,
+/// as before, to compare.
+pub(super) struct Batches {
+    apart: bool,
+    map: BTreeMap<(Option<(usize, usize)>, Look), Batch>,
+}
+
+impl Batches {
+    pub(super) fn new() -> Self {
+        Self::apart(std::env::var_os("LS_SCATTER_NODES").is_some())
+    }
+
+    /// One node a look (`apart`: a look an object's mesh).
+    pub(super) fn apart(apart: bool) -> Self {
+        Batches { apart, map: BTreeMap::new() }
+    }
+
+    /// Where mesh `group` of object `object` goes, drawn as `look`.
+    pub(super) fn get(&mut self, object: usize, group: usize, look: Look) -> &mut Batch {
+        self.map.entry((self.apart.then_some((object, group)), look)).or_default()
+    }
+
+    /// Writes them as trimeshes `{prefix}{n}` under `root`, `n` counting on from `node`, each at most [`NODE_VERTICES`] vertices,
+    /// with `extra` properties for each look.
+    pub(super) fn write(self, out: &mut String, prefix: &str, node: &mut usize, root: &str, extra: impl Fn(&Look) -> String) {
+        for ((_, look), b) in self.map {
+            if b.verts.is_empty() {
+                continue;
+            }
+            let props = look.props() + &extra(&look);
+            let normals = look.smooth.then_some(&b.normals[..]);
+            for r in node_ranges(&b.verts, &b.uvs, normals) {
+                let n = normals.map(|n| &n[r.clone()]);
+                trimesh_listed(out, &format!("{prefix}{node}"), root, &look.texture, &props, &b.verts[r.clone()], &b.uvs[r], n);
+                *node += 1;
+            }
+        }
+    }
+}
+
+/// The corners of `verts` (three a triangle) in runs of whole triangles of at most [`NODE_VERTICES`] vertices each.
+fn node_ranges(verts: &[[f32; 3]], uvs: &[[f32; 2]], normals: Option<&[[f32; 3]]>) -> Vec<std::ops::Range<usize>> {
+    let normals = normals.filter(|n| n.len() == verts.len());
+    let (mut out, mut start, mut seen) = (Vec::new(), 0, HashSet::new());
+    for t in 0..verts.len() / 3 {
+        if seen.len() + 3 > NODE_VERTICES {
+            out.push(start..3 * t);
+            start = 3 * t;
+            seen.clear();
+        }
+        for k in 3 * t..3 * t + 3 {
+            seen.insert(corner(verts, uvs, normals, k));
+        }
+    }
+    out.push(start..verts.len() / 3 * 3);
+    out
 }
 
 /// [`trimesh_with`] with second texture coordinates (`tverts1`), if given.

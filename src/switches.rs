@@ -59,6 +59,11 @@ pub const SWITCHES: &[(&str, &str, Effect)] = {
         ("LS_MINIMAP", "`terrain`: the minimaps from the terrain alone, not the area drawn from above with what stands on it", X),
         ("LS_REUSE", "every tile uses one of the game's models and minimaps (ttr01_o01_01): to test the tileset alone", X),
         ("LS_NO_EDGE", "no scenery beyond the area's edge", X),
+        (
+            "LS_SCATTER_NODES",
+            "each baked object's each mesh its own node in a tile (the old way), not one node a texture and look: to compare",
+            X,
+        ),
         ("LS_NO_ORIGINAL", "an imported area without the original's identity, scripts and objects: to test pathing alone", X),
         ("LS_ONLOAD", "the test module runs its route test from OnModuleLoad (for tracing under a debugger)", X),
         ("LS_CASE", "with LS_ONLOAD: the one route the test runs (default `detour`)", X),
