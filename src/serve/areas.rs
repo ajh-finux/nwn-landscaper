@@ -805,7 +805,11 @@ mod copy_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let groups = serde_json::json!([{"id":"house","name":"House","members":["object:7","thing:8","original:WaypointList:2:return"]}]);
         let things = serde_json::json!([{"id":8,"kind":"door","label":"Exterior door","fields":{"LinkedTo":"inside","LinkedToFlags":2}}]);
-        let roads = serde_json::json!([{"id":"road-a","anchors":[{"x":1,"y":2}]}]);
+        let roads = serde_json::json!([
+            {"id":"road-a","anchors":[{"x":1,"y":2}]},
+            {"id":"yard-a","version":"yard-v2","fill":true,"texture":"cobble","radius":1,"strength":1,
+             "anchors":[{"x":1,"y":2,"incoming":{"x":0,"y":0}},{"x":3,"y":2},{"x":3,"y":4}],"runs":[[1,3,0],[5,1,-1]]}
+        ]);
         let header = serde_json::json!({"name":"house","tiles":3,"groups":groups,"objects":[{"id":7,"model":"building"}],"things":[{"id":8}],"editorThings":things,"paintCurves":roads,"nextObjectId":20,"nextThingId":30,"originals":{"removed":[],"moved":{},"edited":{}}});
         std::fs::write(dir.join("house.json"), serde_json::to_vec(&header).unwrap()).unwrap();
         std::fs::write(dir.join("house.f32"), [0_u8; 16]).unwrap();
