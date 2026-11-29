@@ -164,24 +164,39 @@ fn least_squares(px: &[[f32; 3]; 16], bits: u32) -> Option<(u16, u16)> {
     })
 }
 
-fn dxt1(img: &Rgba) -> Vec<u8> {
+/// The 16 pixels of each 4 x 4 block of `img`, in the file's order (the last row and column repeated past an odd size).
+fn blocks(img: &Rgba) -> Vec<[[f32; 3]; 16]> {
     let (w, h) = (img.width, img.height);
-    let mut out = Vec::with_capacity(((w as usize).div_ceil(4)) * ((h as usize).div_ceil(4)) * 8);
+    let mut out = Vec::with_capacity(((w as usize).div_ceil(4)) * ((h as usize).div_ceil(4)));
     for by in (0..h).step_by(4) {
         for bx in (0..w).step_by(4) {
-            let px: [[f32; 3]; 16] = std::array::from_fn(|i| {
+            out.push(std::array::from_fn(|i| {
                 let p = img.pixel((bx + i as u32 % 4).min(w - 1), (by + i as u32 / 4).min(h - 1));
                 [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])]
-            });
-            out.extend(dxt1_block(&px));
+            }));
         }
     }
     out
 }
 
+fn dxt1(img: &Rgba, smaller: bool) -> Vec<u8> {
+    let px = blocks(img);
+    let mut enc: Vec<[u8; 8]> = px.iter().map(dxt1_block).collect();
+    if smaller {
+        rdo(&mut enc, &px);
+    }
+    enc.concat()
+}
+
 /// A BioWare DDS (3 channels, DXT1) with its whole mip chain.
 pub fn dds(img: &Rgba) -> Vec<u8> {
-    let top = dxt1(img);
+    dds_with(img, false)
+}
+
+/// [`dds`], and with `smaller` its blocks chosen to compress better ([`rdo`]): a smaller download, the same file size, a little
+/// softer. Not for pictures stretched over the ground (shadow maps), where its 4 x 4 steps show.
+pub fn dds_with(img: &Rgba, smaller: bool) -> Vec<u8> {
+    let top = dxt1(img, smaller);
     let mut out = Vec::new();
     out.extend(img.width.to_le_bytes());
     out.extend(img.height.to_le_bytes());
@@ -192,9 +207,69 @@ pub fn dds(img: &Rgba) -> Vec<u8> {
     let mut level = img.clone();
     while level.width > 1 || level.height > 1 {
         level = half(&level);
-        out.extend(dxt1(&level));
+        out.extend(dxt1(&level, smaller));
     }
     out
+}
+
+/// A block's squared error against its pixels, decoded as the game does (4-colour mode when c0 > c1, else 3-colour).
+fn block_error(px: &[[f32; 3]; 16], b: &[u8; 8]) -> f32 {
+    let (c0, c1) = (u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]]));
+    let bits = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+    let (p0, p1) = (unpack565(c0), unpack565(c1));
+    let pal: [[f32; 3]; 4] = if c0 > c1 {
+        [p0, p1, std::array::from_fn(|k| (2.0 * p0[k] + p1[k]) / 3.0), std::array::from_fn(|k| (p0[k] + 2.0 * p1[k]) / 3.0)]
+    } else {
+        [p0, p1, std::array::from_fn(|k| (p0[k] + p1[k]) / 2.0), [0.0; 3]]
+    };
+    px.iter().enumerate().map(|(i, p)| (0..3).map(|k| (pal[((bits >> (i * 2)) & 3) as usize][k] - p[k]).powi(2)).sum::<f32>()).sum()
+}
+
+/// How much [`rdo`] trades quality for size: the error one bit saved is worth. 100 saved about a tenth of the showcase grassland's
+/// download for about half the refined endpoints' gain in quality (200 a seventh, for all of it and more).
+const RDO_LAMBDA: f32 = 100.0;
+
+/// The blocks back [`rdo`] looks for one to repeat (zstd and deflate both reach far further).
+const RDO_WINDOW: usize = 32;
+
+/// Rate-distortion optimisation, after Rich Geldreich's (bc7enc_rdo's ERT): each block, in order, may take the bytes of one of
+/// the [`RDO_WINDOW`] blocks before it, or its endpoints or its indices (the rest fitted again), when the error that adds is
+/// worth the bits a compressor saves on the repeat ([`RDO_LAMBDA`]). Error counts up to 10 x more on smooth blocks, where it
+/// shows most.
+fn rdo(enc: &mut [[u8; 8]], px: &[[[f32; 3]; 16]]) {
+    // (Bits, about: a literal byte 8, a match 16 for its offset and length, a match of the block before it 8.)
+    const LIT: f32 = 8.0;
+    const MATCH: f32 = 16.0;
+    for i in 0..enc.len() {
+        let p = &px[i];
+        let mean: [f32; 3] = std::array::from_fn(|k| p.iter().map(|q| q[k]).sum::<f32>() / 16.0);
+        let var = p.iter().map(|q| (0..3).map(|k| (q[k] - mean[k]).powi(2)).sum::<f32>()).sum::<f32>() / 48.0;
+        let scale = 1.0 + 9.0 * (1.0 - var.sqrt() / 18.0).max(0.0);
+        let mut best = enc[i];
+        let mut best_cost = scale * block_error(p, &best) + RDO_LAMBDA * 8.0 * LIT;
+        let mut consider = |cand: [u8; 8], bits: f32| {
+            let cost = scale * block_error(p, &cand) + RDO_LAMBDA * bits;
+            if cost < best_cost {
+                (best, best_cost) = (cand, cost);
+            }
+        };
+        for k in (i.saturating_sub(RDO_WINDOW)..i).rev() {
+            let prev = enc[k];
+            consider(prev, if k + 1 == i { LIT } else { MATCH });
+            let (c0, c1) = (u16::from_le_bytes([prev[0], prev[1]]), u16::from_le_bytes([prev[2], prev[3]]));
+            if c0 > c1 {
+                consider(with_endpoints(p, c0, c1).0, MATCH + 4.0 * LIT);
+            }
+            let bits = u32::from_le_bytes([prev[4], prev[5], prev[6], prev[7]]);
+            if let Some((a, b)) = least_squares(p, bits).filter(|(a, b)| a > b) {
+                let mut cand = prev;
+                cand[0..2].copy_from_slice(&a.to_le_bytes());
+                cand[2..4].copy_from_slice(&b.to_le_bytes());
+                consider(cand, MATCH + 4.0 * LIT);
+            }
+        }
+        enc[i] = best;
+    }
 }
 
 #[cfg(test)]
@@ -230,5 +305,59 @@ mod tests {
             (boxed, refined) = (boxed + e, refined + er);
         }
         assert!(refined < boxed * 0.9, "refined {refined} vs the box's {boxed}");
+    }
+
+    /// A ground-like picture: two colours drifting across it, grain, and a few hard edges.
+    fn ground(w: u32, h: u32) -> Rgba {
+        let mut seed = 0x9e37_79b9u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let mut img = Rgba::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let t = (x as f32 / w as f32 * 3.0 + y as f32 / h as f32).sin() * 0.5 + 0.5;
+                let stone = (x / 24 + y / 24) % 5 == 0;
+                let base = if stone { [150.0, 140.0, 130.0] } else { [70.0 + 60.0 * t, 90.0 + 40.0 * t, 40.0 + 20.0 * t] };
+                let grain = (rnd() - 0.5) * 30.0;
+                let i = ((y * w + x) * 4) as usize;
+                for k in 0..3 {
+                    img.data[i + k] = (base[k] + grain).clamp(0.0, 255.0) as u8;
+                }
+                img.data[i + 3] = 255;
+            }
+        }
+        img
+    }
+
+    /// The top level's PSNR in dB (decoded as the game does).
+    fn psnr(img: &Rgba, file: &[u8]) -> f64 {
+        let sse: f64 =
+            blocks(img).iter().enumerate().map(|(k, p)| f64::from(block_error(p, file[20 + k * 8..28 + k * 8].try_into().unwrap()))).sum();
+        10.0 * (255.0f64.powi(2) * f64::from(img.width * img.height) * 3.0 / sse.max(1e-9)).log10()
+    }
+
+    #[test]
+    fn off_writes_the_same_bytes_as_before() {
+        use sha1::Digest;
+        let img = ground(128, 96);
+        assert_eq!(dds(&img), dds_with(&img, false));
+        let hex: String = sha1::Sha1::digest(dds(&img)).iter().map(|b| format!("{b:02x}")).collect();
+        // (The encoder before the smaller-download choice, #171's.)
+        assert_eq!(hex, "9ce00da3f95052761e0caec3eb086667fee98fad");
+    }
+
+    #[test]
+    fn smaller_compresses_better_and_keeps_most_of_the_quality() {
+        let img = ground(256, 256);
+        let (plain, small) = (dds(&img), dds_with(&img, true));
+        assert_eq!(plain.len(), small.len(), "the same file size");
+        let z = |d: &[u8]| mg_erf::compressedbuf::compress_at(d, *b"NSYC", 3).unwrap().len() as f64;
+        let (zp, zs) = (z(&plain), z(&small));
+        let (qp, qs) = (psnr(&img, &plain), psnr(&img, &small));
+        // (On this picture: 17 % smaller compressed, 0.8 dB lower.)
+        assert!(zs < zp * 0.9, "compressed {zs} vs {zp}");
+        assert!(qs >= 37.0 && qs >= qp - 1.0, "PSNR {qs:.2} dB vs {qp:.2} dB");
     }
 }

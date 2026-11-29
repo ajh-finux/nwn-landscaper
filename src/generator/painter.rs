@@ -218,7 +218,7 @@ impl Painter {
         if let Some(dds) = BAKES.get(&key) {
             return dds;
         }
-        let dds = paint::dds(&self.bake(tx, ty, size));
+        let dds = crate::dds::dds_with(&self.bake(tx, ty, size), self.hm.smaller_download());
         BAKES.put(key, &dds);
         dds
     }
@@ -236,6 +236,10 @@ impl Painter {
         let mut h = sha1::Sha1::new();
         let hm = &self.hm;
         h.update(BAKE_VERSION.to_le_bytes());
+        // (Only when on, so the bakes kept from before the choice stay valid.)
+        if hm.smaller_download() {
+            h.update(b"smaller");
+        }
         for v in [u64::from(size), tx as u64, ty as u64, hm.width as u64, hm.height as u64, hm.tiles as u64, hm.tiles_y as u64] {
             h.update(v.to_le_bytes());
         }

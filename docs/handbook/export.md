@@ -76,3 +76,11 @@ their export draws nothing past the edge.
 
 Each entrance's door is tagged `<area>_ent<id>`. On a re-export, the door of an entrance you took out is removed and listed in
 the report; doors placed by hand stay.
+
+## A smaller download
+
+**Smaller download** in the **Sky & fog** panel (under **Ground**) encodes the area's baked ground pictures, its tiles' and
+those past the edge, so they compress better. The hak stays the same size, but players download less of it: on the grassland
+showcase a tenth less through NWSync (32.3 MB instead of 35.8 MB), on the canyon 7 % less. The export takes a sixth more
+processor time, and the ground is a little softer up close. Shadow maps are left as they are, as their pixels are stretched
+far enough for the change to show. It is off unless you turn it on; the report says when it was on.

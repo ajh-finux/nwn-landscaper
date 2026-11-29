@@ -284,7 +284,8 @@ impl Overhang {
                 c.map(|c| c * s)
             });
             let mtr = fade_mtr(&name, "ls_fd_fs");
-            vec![(name.clone(), ResType::DDS, paint::dds(&picture)), (name, ResType::MTR, mtr.into_bytes())]
+            let dds = crate::dds::dds_with(&picture, hm.smaller_download());
+            vec![(name.clone(), ResType::DDS, dds), (name, ResType::MTR, mtr.into_bytes())]
         })
     }
 

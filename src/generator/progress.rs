@@ -94,7 +94,7 @@ impl Speed {
 
     /// Thread time of a tile of this work.
     pub(crate) fn tile_work(&self, t: &TileWork) -> f64 {
-        (if t.bake { self.bake } else { self.kept })
+        (if t.bake { self.bake * t.bake_weight() } else { self.kept })
             + (if t.shadow { self.shadow + self.shadow_ktri * t.ktri } else { self.kept })
             + self.tile
             + self.ktri * t.ktri
@@ -125,6 +125,18 @@ pub(crate) struct TileWork {
     pub shadow: bool,
     /// Thousands of baked objects' triangles on it.
     pub ktri: f64,
+    /// Its baked picture encoded for a smaller download (crate::dds::dds_with), which takes longer.
+    pub smaller: bool,
+}
+
+/// A bake encoded for a smaller download against a usual one, in thread time (lsplains: 549 s against 423 s, LS_TIMING).
+pub(crate) const SMALLER_BAKE: f64 = 1.3;
+
+impl TileWork {
+    /// Its bake's time in usual bakes.
+    fn bake_weight(&self) -> f64 {
+        if self.smaller { SMALLER_BAKE } else { 1.0 }
+    }
 }
 
 /// The export under way, or last finished.
@@ -350,6 +362,8 @@ pub(crate) fn measured(speed: Speed, tiles: &[TileWork], threads: usize, wall: f
         return s;
     }
     let baked = tiles.iter().filter(|t| t.bake).count();
+    // (A smaller download's bakes counted as the usual bakes they are worth, so the next estimate holds either way.)
+    let bake_weight: f64 = tiles.iter().filter(|t| t.bake).map(TileWork::bake_weight).sum();
     let drawn = tiles.iter().filter(|t| t.shadow).count();
     let shadow_planned: f64 = tiles.iter().filter(|t| t.shadow).map(|t| s.shadow + s.shadow_ktri * t.ktri).sum();
     let ktri: f64 = tiles.iter().map(|t| t.ktri).sum();
@@ -357,7 +371,7 @@ pub(crate) fn measured(speed: Speed, tiles: &[TileWork], threads: usize, wall: f
     if baked == 0 {
         s.kept = thread[0] / n as f64;
     } else if baked >= 4 {
-        s.bake = ((thread[0] - (n - baked) as f64 * s.kept) / baked as f64).max(0.01);
+        s.bake = ((thread[0] - (n - baked) as f64 * s.kept) / bake_weight).max(0.01);
     }
     // (The shadows' two parts scaled together: one export can't tell them apart.)
     if drawn >= 4 && shadow_planned > 0.0 {
@@ -430,7 +444,20 @@ mod tests {
     use super::*;
 
     fn tile(bake: bool, shadow: bool, ktri: f64) -> TileWork {
-        TileWork { bake, shadow, ktri }
+        TileWork { bake, shadow, ktri, smaller: false }
+    }
+
+    #[test]
+    fn a_smaller_download_s_bakes_take_longer_and_are_measured_as_usual_ones() {
+        let s = Speed::DEFAULT;
+        let small = TileWork { smaller: true, ..tile(true, false, 0.0) };
+        assert!((s.tile_work(&small) - s.tile_work(&tile(true, false, 0.0)) - (SMALLER_BAKE - 1.0) * s.bake).abs() < 1e-9);
+        // Bakes at the default speed, encoded smaller: the usual bake's speed comes out unchanged.
+        let tiles = vec![small; 16];
+        let bake = 16.0 * s.bake * SMALLER_BAKE;
+        let rest = 16.0 * (s.tile + s.kept);
+        let m = measured(s, &tiles, 1, bake + rest, [bake, 16.0 * s.kept, 16.0 * s.tile]);
+        assert!((m.bake - s.bake).abs() < 1e-6, "{m:?}");
     }
 
     #[test]
