@@ -113,7 +113,12 @@ pub struct EditorHaks {
 /// offers the game's own placeables, as before there was a setting.
 pub fn editor_haks() -> EditorHaks {
     let review = crate::config::review_service().is_some();
-    editor_haks_from(crate::config::haks(), review, crate::review::module_haks, checkout_haks)
+    let mut haks = editor_haks_from(crate::config::haks(), review, crate::review::module_haks, checkout_haks);
+    // (a list is the environment's or --haks's only when one of them sets it; else the editor's Module haks wrote it)
+    if haks.from == crate::config::HAKS {
+        haks.from = crate::config::haks_fixed().unwrap_or("the editor's Module haks");
+    }
+    haks
 }
 
 fn editor_haks_from(
