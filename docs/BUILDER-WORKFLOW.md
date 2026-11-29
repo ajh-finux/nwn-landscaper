@@ -40,9 +40,9 @@ A canvas is one landscape larger than an area, up to 128 by 128 tiles, sculpted 
   A piece is 3 to 32 tiles a side; the panel lists what changes piece while you drag, and tags never change with it. **Open
   this piece** edits one piece at full detail with its neighbours' ground round it, and **Check paths (all pieces)** checks
   every piece and whether each can be walked into through the crossings.
-- **Not in the editor yet:** Export and Publish for a canvas. Until then they are off while a canvas is open;
-  `landscaper canvas-export <canvas>` exports its pieces into one module named after it, with transitions along the cuts, and
-  `--check` checks them and the routes across them.
+- **Export to NWN** with a canvas open exports every piece into one module named after it, with transitions along the cuts,
+  and checks the routes across them; **Publish to the team…** sends the pieces that changed as one request. On the command
+  line, `landscaper canvas-export <canvas>` does the export and `--check` the checks.
 
 ## Chasms
 
