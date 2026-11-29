@@ -41,6 +41,20 @@ Click a placed model to select it, then:
 After `G`, `R` or `S`, move the mouse and click, or type a number for an exact value. Ctrl snaps. You can also drag the handles
 on the model: the arrows move it, the ring turns it, the corner box sizes it.
 
+## Your module's haks
+
+Place and Scatter offer the game's own models until the Landscaper knows your module's haks. Tell it once, and they offer the
+haks' placeables too; an export bakes and draws them, and lists the haks in the module it builds.
+
+1. Choose **Area > Module haks…**.
+2. Click **Use a module's haks…** and pick your module: the list fills with its haks, in its order. Or type their names, one a
+   line, the highest first, as the toolset's hak list has them.
+3. Click **Save**. The editor reloads with the haks' placeables; nothing restarts.
+
+The haks must be in your user folder's `hak` (or the game's `data/hk`): the dialog names those it can't find. The list is kept in
+`settings.json` in [the data folder](first-start.md#where-your-work-is). On a team server the team's module gives the haks, so the
+item isn't there; if `LANDSCAPER_HAKS` or `--haks` is set, it wins, and the dialog says so.
+
 ## Past the edge
 
 Scatter and Place work on [the band round the area](terrain.md#the-band-round-the-area) too: drag or click past the edge. What

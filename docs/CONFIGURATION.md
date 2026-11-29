@@ -11,7 +11,7 @@ after any command (the same names as nwn-bake's options):
 | `--root DIR` | The game install | `NWN_ROOT`, then where the game is usually installed |
 | `--user DIR` | The game's user folder (`hak/`, `tlk/`, `modules/`) | `NWN_HOME`, then the game's own rule |
 | `--tlk TLK` | Your module's custom talk table: a file name in the user folder's `tlk/` or `hak/`, or a path | `LANDSCAPER_TLK` |
-| `--haks HAKS` | The haks the editor's placeables come from: hak names in your module's order, comma separated, or `module` | `LANDSCAPER_HAKS` |
+| `--haks HAKS` | The haks the editor's placeables come from: hak names in your module's order, comma separated, or `module` | `LANDSCAPER_HAKS`, then the list set in the editor |
 | `--jobs N` | How many threads an import, an export or a check works on | `LANDSCAPER_JOBS` |
 
 | Variable | What | Default |
@@ -24,7 +24,7 @@ after any command (the same names as nwn-bake's options):
 | `LANDSCAPER_AREAS_DIR`, `LANDSCAPER_BLUEPRINTS_DIR` (with `{ext}`: `utc`, `uti`, `dlg`, ...), `LANDSCAPER_SCRIPTS_DIR`, `LANDSCAPER_IFO`, `LANDSCAPER_AREA_FOLDER` | Override one place of the layout; `LANDSCAPER_AREA_FOLDER` is the group a new area's file goes in (inside the areas folder; empty for none) | from the layout |
 | `LANDSCAPER_AREA_TEMPLATE` | A JSON file of what a new area starts with (scripts, PvP, weather, music, ...); see `src/area_template.json` | a plain template |
 | `LANDSCAPER_TLK` (or `--tlk`) | Your module's custom talk table: a file name in the user folder's `tlk/` or `hak/`, or a path | the only `.tlk` there, when there is exactly one |
-| `LANDSCAPER_HAKS` (or `--haks`) | The haks the editor reads the game with: the Place and Scatter panels offer their placeables (placeables.2da's rows, from the haks' table when one has it), and their models, textures and blueprints are drawn, baked and placed from them. Hak names in your module's order, first highest, comma separated (`my_plc,my_tex`; `.hak` may be added), found in the user folder's `hak/`; or `module` for the `Mod_HakList` of the checkout's `module.ifo.json` (`LANDSCAPER_MODULE_REPO`). An export lists these haks in the module it builds, and adds the ones a module lacks when it installs an area in it, after the module's own: what was placed from them is there in the game only with them. The game with a module's haks opens once, when the editor first needs it (see "The editor's haks" below) | on a team server with a review service, the module's hak list from it (`GET /api/v1/areas/module`); otherwise none: the game's own placeables |
+| `LANDSCAPER_HAKS` (or `--haks`) | The haks the editor reads the game with: the Place and Scatter panels offer their placeables (placeables.2da's rows, from the haks' table when one has it), and their models, textures and blueprints are drawn, baked and placed from them. Hak names in your module's order, first highest, comma separated (`my_plc,my_tex`; `.hak` may be added; with commas or new lines between them a name may have spaces, without them spaces separate too), found in the user folder's `hak/`; or `module` for the `Mod_HakList` of the checkout's `module.ifo.json` (`LANDSCAPER_MODULE_REPO`). An export lists these haks in the module it builds, and adds the ones a module lacks when it installs an area in it, after the module's own: what was placed from them is there in the game only with them. The game with a module's haks opens once, when the editor first needs it (see "The editor's haks" below) | on a team server with a review service, the module's hak list from it (`GET /api/v1/areas/module`); otherwise the list set in the editor (**Area > Module haks…**, kept in the settings file), else none: the game's own placeables |
 | `LANDSCAPER_PROJECT` | What your module is called in messages | "the module" |
 | `LANDSCAPER_JOBS` (or `--jobs N`) | How many threads an import, an export or a check works on. What they make is the same whatever it is; fewer threads leave more of a shared server to everything else, more make them quicker. A team server started with it keeps that limit for every job | every core for an export; half the machine's cores (at least 1) for an import or a check |
 | `LANDSCAPER_GAME` | `none`: the install the engine is given holds none of the game's files (the web demo's stand-in). `/api/me` answers `"game": false`, and the editor's Place, Scatter, Things, Scripts and Import say they need the game | the game's files are there |
@@ -54,7 +54,8 @@ Finder on macOS, from a desktop menu on Linux. One JSON object, each setting nam
   set there, since it says where the file is, and the debugging switches (`LS_*`) stay in the environment.
 - A number or `true` is taken as written; `null` leaves the setting unset. Anything else, and a name that is no setting, is
   ignored with a warning at start; so is the whole file when it isn't a JSON object.
-- It is read once, at start: restart the Landscaper after changing it.
+- It is read once, at start: restart the Landscaper after changing it by hand. The editor's **Area > Module haks…** writes
+  `LANDSCAPER_HAKS` there itself, and that takes effect at once.
 
 ## The editor's haks
 
@@ -62,6 +63,18 @@ The Landscaper opens the game once, when the editor first asks for a placeable, 
 opened it with and any it couldn't find in the user folder's `hak/` or the game's `data/hk/`. A team server with a review service
 asks the service for the module's hak list; when the service doesn't answer then, the editor offers the game's own placeables
 and asks again on later requests until it does. A module that adds a hak later is read with it after the Landscaper restarts.
+
+On your own machine (no `--team`, no review service) the builder sets the list in the editor, **Area > Module haks…**: typed, or
+filled from a module's `Mod_HakList`. It is kept as `LANDSCAPER_HAKS` in [the settings file](#the-settings-file), and the game is
+opened again with it at the next request, without a restart. `--haks` and an environment's `LANDSCAPER_HAKS` win over it; the
+editor then shows their list and says which sets it. The routes behind it, which a team server doesn't answer:
+
+| Route | What |
+|---|---|
+| `GET /api/haks` | `{ haks, missing, fixed, checkout, offered }`: the list (first highest), those of it in neither the user folder's `hak/` nor the game's `data/hk/`, what sets it over the editor's list (`--haks`, `LANDSCAPER_HAKS`, else null), whether it is `module`'s, and whether it can be set here |
+| `POST /api/haks` | `{"haks": [...]}` keeps that list (an empty one: none) and answers as `GET` does; 409 where it can't be set here, 400 for a name that is no hak's |
+| `GET /api/haks/modules` | `{ modules: [{ file, from }] }`: the `.mod` files in the user folder's `modules/` (`from: "modules"`) and those you uploaded to import from (`from: "upload"`) |
+| `GET /api/haks/module?file=&from=` | that module's `{ file, haks, missing }` |
 
 The haks are mapped, not read whole, so their size costs little: with a module's 57 haks (16 GB, placeables.2da of 21,201 rows)
 the first list of placeables took 0.16 s against 0.10 s for the game alone, and the server held 108 MB against 76 MB.

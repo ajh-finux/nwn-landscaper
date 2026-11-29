@@ -57,7 +57,8 @@ pub struct GameArgs {
     #[arg(long, global = true, value_name = "TLK")]
     pub tlk: Option<String>,
     /// The haks the editor's placeables, models, blueprints and textures come from, in the module's order (comma separated), or
-    /// `module` for the module checkout's list [default: LANDSCAPER_HAKS, then the review service's module haks on a team server]
+    /// `module` for the module checkout's list [default: LANDSCAPER_HAKS, then the review service's module haks on a team server,
+    /// else the list set in the editor]
     #[arg(long, global = true, value_name = "HAKS")]
     pub haks: Option<String>,
     /// Threads an import, an export or a check works on [default: LANDSCAPER_JOBS, then every core for an export and half the

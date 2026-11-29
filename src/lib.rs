@@ -29,6 +29,7 @@ mod dialog;
 mod export_id;
 mod generator;
 mod gitea;
+mod haks;
 mod heightmap;
 mod import;
 mod itemprops;

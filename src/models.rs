@@ -5,33 +5,42 @@
 //! rest, and the footprint of their walkmesh (`.pwk`) where it can't be walked.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use anyhow::{Context, Result};
 use mg_core::ResType;
 use mg_rules::GameData;
 
 /// The game's data as the editor reads it: the install and user folder (`--root`, `--user`, else as the game finds them: NWN_ROOT,
-/// NWN_HOME) with the editor's haks over them ([`editor_haks`]), opened once. The haks are only mapped and their tables read: with
-/// a module's 57 haks (16 GB) it opens and reads its 21,201 placeables in 0.16 s.
+/// NWN_HOME) with the editor's haks over them ([`editor_haks`]), opened once, and again after [`reopen`]. The haks are only mapped
+/// and their tables read: with a module's 57 haks (16 GB) it opens and reads its 21,201 placeables in 0.16 s.
 pub fn game() -> Result<&'static GameData> {
     Ok(&opened()?.data)
+}
+
+/// The game [`game`] gives. Each one opened is kept for good (a job may still be reading the one before a [`reopen`], and what
+/// is kept per game goes by its address: [`game_key`]); a new hak list is rare.
+static GAME: RwLock<Option<&'static nwn_bake::game::Game>> = RwLock::new(None);
+/// Held while the game is opened, so it is opened once at a time.
+static OPENING: Mutex<()> = Mutex::new(());
+
+fn kept() -> Option<&'static nwn_bake::game::Game> {
+    *GAME.read().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The game [`game`] gives, opened. While a review service is set but hasn't given the module's haks (it is down as the server
 /// starts), the game without haks stands in, and each call asks again (the answer is kept: see `review::module_haks`).
 pub fn opened() -> Result<&'static nwn_bake::game::Game> {
-    static GAME: OnceLock<nwn_bake::game::Game> = OnceLock::new();
     static STAND_IN: OnceLock<nwn_bake::game::Game> = OnceLock::new();
-    static OPENING: Mutex<()> = Mutex::new(());
-    if let Some(g) = GAME.get() {
+    if let Some(g) = kept() {
         return Ok(g);
     }
-    let haks = editor_haks();
     let _one = OPENING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(g) = GAME.get() {
+    if let Some(g) = kept() {
         return Ok(g);
     }
+    // (Read under the lock: a list changed while this call waited is the one opened.)
+    let haks = editor_haks();
     if !haks.settled {
         if let Some(g) = STAND_IN.get() {
             return Ok(g);
@@ -47,7 +56,15 @@ pub fn opened() -> Result<&'static nwn_bake::game::Game> {
     if !g.missing_haks().is_empty() {
         eprintln!("haks not found in the user folder's hak/ or the game's data/hk/: {}", g.missing_haks().join(", "));
     }
-    Ok(GAME.get_or_init(|| g))
+    let g: &'static nwn_bake::game::Game = Box::leak(Box::new(g));
+    *GAME.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(g);
+    Ok(g)
+}
+
+/// Opens the game again at the next [`game`], with the editor's haks as they are then: the builder changed the list.
+pub fn reopen() {
+    let _one = OPENING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *GAME.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
 fn open_editor(haks: &[String]) -> Result<nwn_bake::game::Game> {
@@ -75,7 +92,7 @@ pub fn give_tlk(info: &mut mg_gff::Struct) {
 }
 
 /// A key for what is kept per opened game (its models, its blueprints): the game's address, which never changes (it is never
-/// dropped) and differs between the stand-in and the game with the module's haks.
+/// dropped) and differs between the stand-in, the game with the module's haks and one opened again with other haks.
 pub fn game_key(game: &GameData) -> usize {
     std::ptr::from_ref(game) as usize
 }
@@ -91,8 +108,9 @@ pub struct EditorHaks {
     pub settled: bool,
 }
 
-/// `--haks` or `LANDSCAPER_HAKS` (a list, or `module` for the checkout's), else on a team server the module's haks from the
-/// review service, else none: the editor offers the game's own placeables, as before there was a setting.
+/// `--haks` or `LANDSCAPER_HAKS` (a list, or `module` for the checkout's; the environment's, else the settings file's, where the
+/// editor keeps the builder's list), else on a team server the module's haks from the review service, else none: the editor
+/// offers the game's own placeables, as before there was a setting.
 pub fn editor_haks() -> EditorHaks {
     let review = crate::config::review_service().is_some();
     editor_haks_from(crate::config::haks(), review, crate::review::module_haks, checkout_haks)
