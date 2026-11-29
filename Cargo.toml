@@ -89,7 +89,7 @@ fastrand = "2"
 anyhow = "1"
 # The command line, as nwn-bake-cli parses its own (the same features).
 clap = { version = "4.6", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 # tiny_http_dh, the maintained fork of tiny_http, vendored with a patch of ours: a time limit on every read and write of a
 # connection, and size and time limits on a request's head, which no release has (vendor/tiny_http/LANDSCAPER.md). Without them
 # one client could hold an answer thread for as long as its connection stayed open, or fill the memory with one request line.

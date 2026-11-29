@@ -20,10 +20,10 @@ release and give its path as `clips/<file>.mp4` (or a video's address, or a page
 the release's clips into the site when it builds it. The area itself, as the Landscaper saved it (Download area), goes under
 `areas/`, named in the entry's `area`. An entry with no still and no clip shows "Clip to come".
 
-Then measure it: `node scripts/measure-showcase.mjs LANDSCAPER lsname` (with `NWN_ROOT` set, and the editor's checkout beside
-this one or in `LANDSCAPER_WEB`) exports it with that `landscaper` from an empty cache and writes its `tiles`, `hak_bytes` and
-`baked` into the entry. Run it with no area name after an engine change that changes what an export writes: it measures them
-all (25 minutes on eight slow cores); then update the Vault page's captions (`vault/page.yml`) to match.
+Then measure it: `node scripts/measure-showcase.mjs LANDSCAPER lsname` (with `NWN_ROOT` set) exports it with that
+`landscaper` from an empty cache, as the editor's Export does, and writes its `tiles`, `hak_bytes` and `baked` into the entry.
+Run it with no area name after an engine change that changes what an export writes: it measures them all (25 minutes on
+eight slow cores); then update the Vault page's captions (`vault/page.yml`) to match.
 
 The editor carries the same folder (but the clips) as its `showcase/`, for **File → Open a showcase**:
 `scripts/pack-showcase.sh` copies it wherever the editor is packed.

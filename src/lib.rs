@@ -26,6 +26,7 @@ mod demostock;
 mod devpack;
 mod devtrial;
 mod dialog;
+mod editor_area;
 mod export_id;
 mod generator;
 mod gitea;
@@ -310,11 +311,19 @@ fn run(cli: cli::Cli) -> Result<()> {
             let report = serve::canvas_export(&name, &pieces, check)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
-        C::Export { area } => {
-            generator::export(&area, &generator::Before::default())?;
-        }
+        C::Export { area } => match editor_file(&area)? {
+            Some(saved) => {
+                serve::export_saved(&saved, false)?;
+            }
+            None => {
+                generator::export(&area, &generator::Before::default())?;
+            }
+        },
         C::Check { area, json } => {
-            let report = generator::check(&area)?;
+            let report = match editor_file(&area)? {
+                Some(saved) => serve::export_saved(&saved, true)?,
+                None => generator::check(&area)?,
+            };
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -340,6 +349,13 @@ fn run(cli: cli::Cli) -> Result<()> {
                 }
                 None => anyhow::bail!("no export on this server has the mark {id} (the marks are in {})", marker::file().display()),
             }
+        }
+        C::EditorRequest { area } => {
+            use base64::Engine;
+            let saved = editor_file(&area)?.context("not an area file as the editor saves it")?;
+            let r = editor_area::request(&saved)?;
+            let body = base64::engine::general_purpose::STANDARD.encode(&r.body);
+            println!("{}", serde_json::json!({ "query": r.query, "body": body }));
         }
         C::Generate { out } => {
             let out = out.unwrap_or_else(|| PathBuf::from("out"));
@@ -369,6 +385,13 @@ fn run(cli: cli::Cli) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Area file `path` when it is as the editor saves it (its heights inline), else None: the engine's own header, read as before.
+fn editor_file(path: &std::path::Path) -> Result<Option<String>> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let j: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("{} isn't JSON", path.display()))?;
+    Ok(editor_area::is_editor_area(&j).then_some(text))
 }
 
 /// `landscaper serve`: says which game, user folder and module it found, checks a team server's settings, then serves.

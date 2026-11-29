@@ -103,8 +103,12 @@ import as it was.
 
 ### export
 
-A saved area (the `.json` the editor writes) into the game: its hak into the user folder's `hak/`, its module into `modules/`.
-A module already there only takes the new tiles. It prints a summary; `report.json` beside the module has the whole report.
+An area file into the game, exactly as the editor's Export does it: its hak into the user folder's `hak/`, its module into
+`modules/`. The file is the area as the editor keeps it (its copy in the data folder's `areas/`, File → Download area, or a
+showcase area in `docs/assets/showcase/areas/`), or the header an export left in the exports folder (`<name>.json`). An
+editor's file goes through the same steps as the editor's Export, its band round the area included, so the hak and the
+module are byte for byte the editor's. A module already there only takes the new tiles. It prints a summary; `report.json`
+beside the module has the whole report.
 The module is replaced in one step and the one before is kept as `<module>.mod.bak`; a failed export leaves the module and the
 hak as they were.
 
@@ -113,17 +117,19 @@ re-export, the door of an entrance taken out is removed from the module and list
 doors placed by hand stay.
 
 ```sh
-landscaper export ~/.local/share/landscaper/exports/elmwood.json
+landscaper export ~/.local/share/landscaper/areas/elmwood.json
+landscaper export docs/assets/showcase/areas/lsplains.json
 ```
 
 ### check
 
-The export's analysis of a saved area, without building anything: a summary line, then each warning and where it is. `--json`
-prints the whole report. An object, thing or entrance more than 10 m outside the area, an object scaled outside 0.1 to 5, or a
-value that isn't a number stops the check and the export with a message naming it.
+The export's analysis of an area file (either kind `export` takes), without building anything, as the editor's Check paths
+does: a summary line, then each warning and where it is. `--json` prints the whole report. An object, thing or entrance more
+than 10 m outside the area, an object scaled outside 0.1 to 5, or a value that isn't a number stops the check and the export
+with a message naming it.
 
 ```sh
-landscaper check ~/.local/share/landscaper/exports/elmwood.json
+landscaper check ~/.local/share/landscaper/areas/elmwood.json
 ```
 
 ### textures
