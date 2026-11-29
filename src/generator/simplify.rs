@@ -246,6 +246,145 @@ pub(super) fn ground(g: &Grid, faces: &[[u32; 3]], look: &Look<'_>) -> Vec<[u32;
     tris.into_iter().zip(alive).filter(|(_, a)| *a).map(|(t, _)| t).collect()
 }
 
+/// A tile's walkmesh (tile-centred `verts`, `faces` with their surfacemat.2da rows) with fewer faces where it is plain. The same
+/// collapses as [`ground`], checked against the walkmesh as the plan made it: heights within [`HEIGHT`] of it everywhere (at its
+/// vertices and where its edges cross the new faces' sides, where the gap between two such meshes is largest), and a vertex
+/// moves only from among faces of one surface, so every boundary between surfaces (walk sounds, water, not walkable) stays where
+/// it was. The tile's border keeps every vertex, so the neighbour's walkmesh meets it. Kept vertices keep their index order.
+pub(super) fn walkmesh(verts: &[[f32; 3]], faces: &[([u32; 3], u32)]) -> (Vec<[f32; 3]>, Vec<([u32; 3], u32)>) {
+    let on_border = |p: [f32; 3]| p[0].abs() >= TILE / 2.0 - 1e-4 || p[1].abs() >= TILE / 2.0 - 1e-4;
+    let mut lines: Vec<(u32, u32)> =
+        faces.iter().flat_map(|(t, _)| [0, 1, 2].map(|k| (t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3])))).collect();
+    lines.sort_unstable();
+    lines.dedup();
+    let cross = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+    // How close triangle t comes to the limit (None: past it, flipped or too thin), `sign` the way its faces turn.
+    let check = |t: [u32; 3], sign: f32| -> Option<f32> {
+        let p = t.map(|v| verts[v as usize]);
+        let area2 = cross(p[0], p[1], p[2]) * sign;
+        if area2 < 1e-3 {
+            return None;
+        }
+        let z_at = |x: f32, y: f32| -> ([f32; 3], f32) {
+            let q = [x, y, 0.0];
+            let l = [cross(q, p[1], p[2]), cross(p[0], q, p[2]), cross(p[0], p[1], q)].map(|c| c * sign / area2);
+            (l, l[0] * p[0][2] + l[1] * p[1][2] + l[2] * p[2][2])
+        };
+        let lo = [0, 1].map(|c| p.iter().map(|q| q[c]).fold(f32::MAX, f32::min) - 1e-4);
+        let hi = [0, 1].map(|c| p.iter().map(|q| q[c]).fold(f32::MIN, f32::max) + 1e-4);
+        let near = |q: [f32; 3]| q[0] >= lo[0] && q[0] <= hi[0] && q[1] >= lo[1] && q[1] <= hi[1];
+        let mut worst = 0f32;
+        for q in verts.iter().filter(|q| near(**q)) {
+            let (l, z) = z_at(q[0], q[1]);
+            if l.iter().all(|&c| c >= -1e-5) {
+                worst = worst.max((z - q[2]).abs() / HEIGHT);
+            }
+        }
+        for &(a, b) in &lines {
+            let (a, b) = (verts[a as usize], verts[b as usize]);
+            if a[0].max(b[0]) < lo[0] || a[0].min(b[0]) > hi[0] || a[1].max(b[1]) < lo[1] || a[1].min(b[1]) > hi[1] {
+                continue;
+            }
+            for k in 0..3 {
+                let (s0, s1) = (p[k], p[(k + 1) % 3]);
+                let d = (s1[0] - s0[0]) * (b[1] - a[1]) - (s1[1] - s0[1]) * (b[0] - a[0]);
+                if d.abs() < 1e-9 {
+                    continue;
+                }
+                let s = ((a[0] - s0[0]) * (b[1] - a[1]) - (a[1] - s0[1]) * (b[0] - a[0])) / d;
+                let r = ((a[0] - s0[0]) * (s1[1] - s0[1]) - (a[1] - s0[1]) * (s1[0] - s0[0])) / d;
+                if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&r) {
+                    let gap = (s0[2] + s * (s1[2] - s0[2])) - (a[2] + r * (b[2] - a[2]));
+                    worst = worst.max(gap.abs() / HEIGHT);
+                }
+            }
+        }
+        (worst <= 1.0).then_some(worst)
+    };
+
+    let mut tris: Vec<([u32; 3], u32)> = faces.to_vec();
+    let mut alive = vec![true; tris.len()];
+    let mut of_vertex: Vec<Vec<usize>> = vec![Vec::new(); verts.len()];
+    for (f, (t, _)) in tris.iter().enumerate() {
+        for &v in t {
+            of_vertex[v as usize].push(f);
+        }
+    }
+    loop {
+        let mut changed = false;
+        for v in 0..verts.len() as u32 {
+            if on_border(verts[v as usize]) {
+                continue;
+            }
+            let mine: Vec<usize> = of_vertex[v as usize].iter().copied().filter(|&f| alive[f]).collect();
+            let Some(&first) = mine.first() else { continue };
+            let surface = tris[first].1;
+            if mine.len() < 3 || mine.iter().any(|&f| tris[f].1 != surface) {
+                continue;
+            }
+            let edges: Vec<(u32, u32)> = mine
+                .iter()
+                .map(|&f| {
+                    let t = tris[f].0;
+                    let k = t.iter().position(|&x| x == v).unwrap();
+                    (t[(k + 1) % 3], t[(k + 2) % 3])
+                })
+                .collect();
+            if !edges.iter().all(|e| edges.iter().filter(|o| o.0 == e.1).count() == 1) {
+                continue;
+            }
+            let sign = cross(verts[v as usize], verts[edges[0].0 as usize], verts[edges[0].1 as usize]).signum();
+            let mut best: Option<(f32, u32)> = None;
+            for &(u, _) in &edges {
+                let mut worst = 0f32;
+                let ok = edges.iter().filter(|e| e.0 != u && e.1 != u).all(|&(a, b)| match check([u, a, b], sign) {
+                    Some(w) => {
+                        worst = worst.max(w);
+                        true
+                    }
+                    None => false,
+                });
+                if ok && best.is_none_or(|(w, _)| worst < w) {
+                    best = Some((worst, u));
+                }
+            }
+            let Some((_, u)) = best else { continue };
+            for &f in &mine {
+                if tris[f].0.contains(&u) {
+                    alive[f] = false;
+                } else {
+                    for x in &mut tris[f].0 {
+                        if *x == v {
+                            *x = u;
+                        }
+                    }
+                    of_vertex[u as usize].push(f);
+                }
+            }
+            of_vertex[v as usize].clear();
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+    let tris: Vec<([u32; 3], u32)> = tris.into_iter().zip(alive).filter(|(_, a)| *a).map(|(t, _)| t).collect();
+    let mut index = vec![u32::MAX; verts.len()];
+    for (t, _) in &tris {
+        for &v in t {
+            index[v as usize] = 0;
+        }
+    }
+    let mut kept = Vec::new();
+    for (v, i) in index.iter_mut().enumerate() {
+        if *i == 0 {
+            *i = kept.len() as u32;
+            kept.push(verts[v]);
+        }
+    }
+    (kept, tris.into_iter().map(|(t, m)| (t.map(|v| index[v as usize]), m)).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,6 +444,89 @@ mod tests {
         for t in &out {
             let c = t.map(|v| g.verts[v as usize]);
             assert!(c.iter().all(|p| p[0] <= 1e-4) || c.iter().all(|p| p[0] >= -1e-4), "{c:?} crosses x = 0");
+        }
+    }
+
+    /// A walkmesh over a 17 by 17 sample grid (0.625 m apart) at heights `h`, each face's surface `mat` of its middle.
+    fn walk_of(h: impl Fn(f32, f32) -> f32, mat: impl Fn(f32, f32) -> u32) -> (Vec<[f32; 3]>, Vec<([u32; 3], u32)>) {
+        let g = grid_of(16, 0.625, h);
+        let faces = g
+            .tris
+            .iter()
+            .map(|&t| {
+                let c = t.map(|v| g.verts[v as usize]);
+                (t, mat((c[0][0] + c[1][0] + c[2][0]) / 3.0, (c[0][1] + c[1][1] + c[2][1]) / 3.0))
+            })
+            .collect();
+        (g.verts, faces)
+    }
+
+    fn border(verts: &[[f32; 3]]) -> Vec<[i32; 3]> {
+        let mut out: Vec<[i32; 3]> =
+            verts.iter().filter(|p| p[0].abs() >= 4.999 || p[1].abs() >= 4.999).map(|p| p.map(|c| (c * 1000.0).round() as i32)).collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// The walkmesh's height at (x, y), if it covers it.
+    fn walk_height(verts: &[[f32; 3]], faces: &[([u32; 3], u32)], x: f32, y: f32) -> Option<(f32, u32)> {
+        let g = Grid { verts: verts.to_vec(), tris: Vec::new() };
+        faces.iter().find_map(|&(t, m)| height_in(&g, t, x, y).map(|z| (z, m)))
+    }
+
+    #[test]
+    fn a_flat_walkmesh_keeps_only_its_border() {
+        let (verts, faces) = walk_of(|_, _| 0.25, |_, _| 3);
+        let (v, f) = walkmesh(&verts, &faces);
+        // 64 border vertices and none inside: 62 triangles fill the square, every one still turning the same way.
+        assert_eq!((v.len(), f.len()), (64, 62));
+        assert_eq!(border(&v), border(&verts));
+        let g = Grid { verts: v.clone(), tris: Vec::new() };
+        let area: f32 = f.iter().map(|(t, _)| area_xy(&g, *t)).sum();
+        assert!((area - 100.0).abs() < 1e-3, "{area}");
+        assert!(f.iter().all(|(t, _)| area_xy(&g, *t) > 0.0));
+    }
+
+    #[test]
+    fn a_walkmesh_stays_within_a_centimetre_and_keeps_its_border() {
+        let bump = |x: f32, y: f32| 0.6 * (-(x * x + y * y) / 3.0).exp() + 0.05 * x;
+        let (verts, faces) = walk_of(bump, |_, _| 3);
+        let (v, f) = walkmesh(&verts, &faces);
+        assert!(f.len() > 62 && f.len() < faces.len(), "{}", f.len());
+        assert_eq!(border(&v), border(&verts));
+        // At every sample, and between samples, within HEIGHT of the plan's walkmesh.
+        for j in 0..=64 {
+            for i in 0..=64 {
+                let (x, y) = (i as f32 * 0.15625 - 5.0, j as f32 * 0.15625 - 5.0);
+                let (was, _) = walk_height(&verts, &faces, x, y).expect("covered before");
+                let (now, _) = walk_height(&v, &f, x, y).expect("covered after");
+                assert!((now - was).abs() <= HEIGHT + 1e-5, "({x}, {y}): {now} for {was}");
+            }
+        }
+    }
+
+    #[test]
+    fn surfaces_keep_their_boundaries() {
+        // Grass with a pond of water and a strip that isn't walkable: each point has the surface it had.
+        let mat = |x: f32, y: f32| {
+            if x * x + y * y < 4.0 {
+                6
+            } else if y > 3.0 {
+                7
+            } else {
+                3
+            }
+        };
+        let (verts, faces) = walk_of(|_, _| 0.0, mat);
+        let (v, f) = walkmesh(&verts, &faces);
+        assert!(f.len() < faces.len() / 2, "{}", f.len());
+        for j in 0..64 {
+            for i in 0..64 {
+                let (x, y) = (i as f32 * 0.15625 - 4.99, j as f32 * 0.15625 - 4.97);
+                let (_, was) = walk_height(&verts, &faces, x, y).expect("covered before");
+                let (_, now) = walk_height(&v, &f, x, y).expect("covered after");
+                assert_eq!(now, was, "({x}, {y})");
+            }
         }
     }
 

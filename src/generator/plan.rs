@@ -21,6 +21,14 @@ pub(crate) struct Walk {
     locked: Vec<bool>,
 }
 
+impl Walk {
+    /// This walkmesh with fewer faces where it is plain (simplify.rs), as the tile's files carry it.
+    pub(super) fn simplified(&self) -> Walk {
+        let (verts, faces) = super::simplify::walkmesh(&self.verts, &self.faces);
+        Walk { verts, faces, locked: Vec::new() }
+    }
+}
+
 /// Walkmesh height error allowed (m) when simplifying.
 const WALK_ERROR: f32 = 0.25;
 /// Walkmesh samples a tile side (2^k + 1): 0.625 m apart.
