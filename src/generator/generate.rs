@@ -110,6 +110,12 @@ fn tile_work(tiles: &[(usize, usize)], painter: Option<&Painter>, strength: f32)
     })
 }
 
+/// One tile's part of the hak, or (an original tile an import keeps) only its minimap from the terrain, for the area's picture.
+enum Made {
+    Built(Box<TileFiles>),
+    Kept(mg_image::Rgba),
+}
+
 /// One tile's part of the hak, made on its own thread.
 struct TileFiles {
     name: String,
@@ -245,9 +251,15 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     let full_walkmesh = std::env::var_os("LS_FULL_WALKMESH").is_some();
     // Thread time of each step, summed over the tiles (LS_TIMING).
     let ph: [std::sync::atomic::AtomicU64; 6] = Default::default();
-    let made = in_parallel(&tiles, |(tx, ty)| -> Result<TileFiles> {
+    let made = in_parallel(&tiles, |(tx, ty)| -> Result<Made> {
         // (Cancelled: the tiles left go by at once, and the export fails before anything is installed.)
         progress::check()?;
+        // An original tile kept as it was: its model is the original tileset's, nothing of it goes in the hak.
+        if crate::keep::kept(tx, ty).is_some() {
+            let mini = minimap(tx, ty, painter.as_ref());
+            progress::tile_done(ty * tiles_x() + tx);
+            return Ok(Made::Kept(mini));
+        }
         let mut mark = std::time::Instant::now();
         let mut phase = |i: usize| {
             ph[i].fetch_add(mark.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
@@ -292,13 +304,21 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         phase(5);
         let text = dump.then_some(text);
         progress::tile_done(ty * tiles_x() + tx);
-        Ok(TileFiles { name, faces, text, mtrs, shadow, shadow_dds, baked, maps, paints, mini, compiled, wok })
+        Ok(Made::Built(Box::new(TileFiles { name, faces, text, mtrs, shadow, shadow_dds, baked, maps, paints, mini, compiled, wok })))
     });
     let ph = ph.map(|n| n.into_inner() as f32 / 1e9);
     progress::tiles_end(f64::from(ph[3]), f64::from(ph[2]), f64::from(ph[0] + ph[1] + ph[4] + ph[5]));
     progress::step("hak")?;
+    let mut kept = 0;
     for ((tx, ty), tile) in tiles.iter().copied().zip(made) {
-        let TileFiles { name, faces, text, mtrs, shadow, shadow_dds, baked: baked_dds, maps, paints, mini, compiled, wok } = tile?;
+        let TileFiles { name, faces, text, mtrs, shadow, shadow_dds, baked: baked_dds, maps, paints, mini, compiled, wok } = match tile? {
+            Made::Built(t) => *t,
+            Made::Kept(mini) => {
+                terrain_minimaps.push(mini);
+                kept += 1;
+                continue;
+            }
+        };
         if paints > 0 {
             *paints_hist.entry(paints).or_insert(0usize) += 1;
         }
@@ -475,8 +495,14 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     println!(
         "hak: {} ({} tiles, {walk_faces} walkmesh faces (at most {most} a tile), {render_bytes} bytes of models)",
         hak_path.display(),
-        tiles_x() * tiles_y()
+        tiles_x() * tiles_y() - kept
     );
+    if let Some(k) = crate::keep::plan() {
+        println!("original tiles: {kept} kept as the {} tileset's own, {} rebuilt", k.tileset, tiles_x() * tiles_y() - kept);
+        for n in &k.notes {
+            println!("  {n}");
+        }
+    }
 
     // The module: one area on the generated tileset, each cell its own tile.
     let mut rng = fastrand::Rng::with_seed(1);
@@ -541,7 +567,29 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     // The Light brush's colours (none: black, as before).
     let lights = heightmap::current().map_or_default(|h| h.lights.clone());
     let tiles = are.root.list_mut("Tile_List").context("no Tile_List")?;
+    let keep = crate::keep::plan();
     for (i, t) in tiles.iter_mut().enumerate() {
+        // An original tile kept as it was: placed, lit and animated as the original area had it.
+        if let Some(k) = keep.as_ref().and_then(|p| p.tiles.get(i)).and_then(Option::as_ref) {
+            t.set("Tile_ID", Value::Int(i as i32));
+            t.set("Tile_Orientation", Value::Int(i32::from(k.orientation)));
+            t.set("Tile_Height", Value::Int(k.height));
+            for (f, v) in [
+                "Tile_MainLight1",
+                "Tile_MainLight2",
+                "Tile_SrcLight1",
+                "Tile_SrcLight2",
+                "Tile_AnimLoop1",
+                "Tile_AnimLoop2",
+                "Tile_AnimLoop3",
+            ]
+            .into_iter()
+            .zip(k.are)
+            {
+                t.set(f, Value::Byte(v));
+            }
+            continue;
+        }
         let [l1, l2] = lights.get(i).copied().unwrap_or_default();
         t.set("Tile_MainLight1", Value::Byte(l1));
         t.set("Tile_MainLight2", Value::Byte(l2));

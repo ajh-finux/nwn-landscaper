@@ -184,6 +184,13 @@ pub struct Connectivity {
 impl Connectivity {
     /// The walkable pieces of every tile's walkmesh joined across the tiles' shared edges (`tile` is a tile's side, m).
     pub fn new(tiles: &[TileMesh], tile: f32) -> Connectivity {
+        Connectivity::with_loose(tiles, tile, &[])
+    }
+
+    /// As [`Connectivity::new`], and where a tile in `loose` (an original tile an import keeps, whose edge vertices aren't on
+    /// the generated tiles' grid) meets another, walkable border faces join wherever their edges overlap, as the engine crosses
+    /// at any point of an edge.
+    pub fn with_loose(tiles: &[TileMesh], tile: f32, loose: &[bool]) -> Connectivity {
         let offsets: Vec<usize> = tiles
             .iter()
             .scan(0, |acc, m| {
@@ -221,6 +228,33 @@ impl Connectivity {
             if sides.len() == 2 {
                 let (a, b) = (find(&mut parent, sides[0]), find(&mut parent, sides[1]));
                 parent[a] = b;
+            }
+        }
+        if loose.iter().any(|l| *l) {
+            // Each walkable border segment by the edge line it lies on: (across x?, where), its span along the line, tile, face.
+            let mut lines: HashMap<(bool, i64), Vec<(i64, i64, usize, usize)>> = HashMap::new();
+            for (ti, m) in tiles.iter().enumerate() {
+                for (((x0, y0), (x1, y1)), fi) in border_faces(m, tile) {
+                    if m.faces[fi].1 {
+                        let (line, lo, hi) =
+                            if x0 == x1 { ((true, x0), y0.min(y1), y0.max(y1)) } else { ((false, y0), x0.min(x1), x0.max(x1)) };
+                        lines.entry(line).or_default().push((lo, hi, ti, fi));
+                    }
+                }
+            }
+            for segs in lines.values_mut() {
+                segs.sort_unstable();
+                for (k, &(_, hi, ta, fa)) in segs.iter().enumerate() {
+                    for &(lo_b, _, tb, fb) in &segs[k + 1..] {
+                        if lo_b >= hi - 1 {
+                            break;
+                        }
+                        if ta != tb && (loose.get(ta).copied().unwrap_or(false) || loose.get(tb).copied().unwrap_or(false)) {
+                            let (a, b) = (find(&mut parent, offsets[ta] + fa), find(&mut parent, offsets[tb] + fb));
+                            parent[a] = b;
+                        }
+                    }
+                }
             }
         }
         let face_comp = tiles
@@ -306,6 +340,30 @@ impl Connectivity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_tiles_edge_joins_its_neighbours_wherever_they_overlap() {
+        // Two tiles side by side: the west one's east edge in two pieces split at y = 0.6 (a generated tile's grid), the east
+        // one's west edge split at y = 3.3 (an original tile's own vertex): no segment the same.
+        let west = TileMesh {
+            locked: Vec::new(),
+            origin: (5.0, 5.0),
+            verts: vec![[-5.0, -5.0, 0.0], [5.0, -5.0, 0.0], [5.0, 0.6, 0.0], [5.0, 5.0, 0.0], [-5.0, 5.0, 0.0]],
+            faces: vec![([0, 1, 2], true), ([0, 2, 3], true), ([0, 3, 4], true)],
+        };
+        let east = TileMesh {
+            locked: Vec::new(),
+            origin: (15.0, 5.0),
+            verts: vec![[-5.0, -5.0, 0.0], [5.0, -5.0, 0.0], [5.0, 5.0, 0.0], [-5.0, 5.0, 0.0], [-5.0, 3.3, 0.0]],
+            faces: vec![([0, 1, 4], true), ([4, 1, 2], true), ([4, 2, 3], true)],
+        };
+        let tiles = [west, east];
+        let apart = Connectivity::new(&tiles, 10.0);
+        assert_ne!(apart.component(2.0, 5.0), apart.component(18.0, 5.0), "exact segments only: no join");
+        let joined = Connectivity::with_loose(&tiles, 10.0, &[false, true]);
+        assert_eq!(joined.component(2.0, 5.0), joined.component(18.0, 5.0));
+        assert!(joined.component(2.0, 5.0).is_some());
+    }
 
     #[test]
     fn a_point_finds_the_same_component_as_a_search_of_every_tile() {

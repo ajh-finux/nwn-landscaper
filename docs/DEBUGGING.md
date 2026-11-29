@@ -58,6 +58,7 @@ A switch is on when it is set to anything (`LS_TIMING=1`); one that takes a valu
 | `LS_NO_EDGE` | No scenery beyond the area's edge | *differs* |
 | `LS_SCATTER_NODES` | Each baked object's each mesh its own node in a tile (the old way), not one node a texture and look: to compare | *differs* |
 | `LS_NO_ORIGINAL` | An imported area without the original's identity, scripts and objects: to test pathing alone | *differs* |
+| `LS_REBUILD_ALL` | An imported area's every tile rebuilt, the ones left as they were too, not kept as the original tileset's own | *differs* |
 | `LS_ONLOAD` | The test module runs its route test from OnModuleLoad (for tracing under a debugger) | *differs* |
 | `LS_CASE` | With LS_ONLOAD: the one route the test runs (default `detour`) | *differs* |
 | `LS_DUMP` | Also write each tile's baked texture as a PNG and each tile's model as text (`.mdl.txt`) beside the export | the same |

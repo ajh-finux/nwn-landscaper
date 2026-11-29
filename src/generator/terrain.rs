@@ -152,10 +152,19 @@ pub(crate) fn ground_normal(x: f32, y: f32) -> [f32; 3] {
 /// The engine's height step between tile levels (the .set's Transition).
 pub(super) const TRANSITION: f32 = 5.0;
 
+/// The generated `.set`'s height step: [`TRANSITION`], or the original tileset's when an import keeps some of its tiles (they
+/// stand at their own `Tile_Height` steps).
+pub(crate) fn transition() -> f32 {
+    crate::keep::plan().filter(|p| p.count() > 0).map_or(TRANSITION, |p| p.transition)
+}
+
 /// A tile's height level: its mean ground height in TRANSITION steps. The engine expects a tile's ground near Tile_Height *
 /// Transition; pathing across tiles fails once ground strays ~2.5-4 m from it. A chasm's depths are left out of the mean (unless
 /// the whole tile is chasm): a tile half chasm would otherwise sit 10 m under the ground creatures walk on.
 pub(super) fn tile_level(tx: usize, ty: usize) -> i32 {
+    if let Some(t) = crate::keep::kept(tx, ty) {
+        return t.height;
+    }
     if std::env::var_os("LS_NOLEVEL").is_some() {
         return 0;
     }
@@ -174,5 +183,5 @@ pub(super) fn tile_level(tx: usize, ty: usize) -> i32 {
         }
     }
     let mean = if count > 0 { sum / count as f32 } else { all / ((n + 1) * (n + 1)) as f32 };
-    (mean / TRANSITION).round() as i32
+    (mean / transition()).round() as i32
 }

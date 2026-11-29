@@ -173,6 +173,8 @@ pub struct Imported {
     pub notes: Vec<String>,
     /// Which tileset texture covers each bit of the ground, for the editor's texture picker.
     pub pick: Pick,
+    /// The original tiles, for an export to keep the ones left as they were (`keep.json`; fingerprints added when written).
+    pub keep: crate::keep::Record,
 }
 
 #[derive(Clone)]
@@ -399,6 +401,26 @@ fn import_native(game: &GameData, are: &mg_gff::Struct) -> Result<Imported> {
             (ground_faces, standing)
         })
     });
+    // Tiles whose model draws another's ground (a group's one model): an export keeps them or rebuilds them together.
+    let mut joins: std::collections::BTreeMap<(usize, usize), usize> = Default::default();
+    for (t, p) in placed.iter().enumerate() {
+        let (tx, ty) = ((t % w as usize) as i64, (t / w as usize) as i64);
+        for f in &p.faces {
+            let c = (f.p[0] + f.p[1] + f.p[2]) / 3.0;
+            let (dx, dy) = (((c.x + TILE / 2.0) / TILE).floor() as i64, ((c.y + TILE / 2.0) / TILE).floor() as i64);
+            let (x, y) = (tx + dx, ty + dy);
+            if (dx, dy) == (0, 0) || x < 0 || y < 0 || x >= i64::from(w) || y >= i64::from(h) {
+                continue;
+            }
+            let to = y as usize * w as usize + x as usize;
+            let by = Vec3::new(dx as f32 * TILE, dy as f32 * TILE, 0.0);
+            if on_ground(&grounds[to], &Face { p: f.p.map(|v| v - by), ..f.clone() }) {
+                *joins.entry((t.min(to), t.max(to))).or_default() += 1;
+            }
+        }
+    }
+    // (A few faces over the line are a cliff's lip, not a group.)
+    let joins: Vec<(usize, usize)> = joins.into_iter().filter(|(_, n)| *n >= 4).map(|(k, _)| k).collect();
     // The textures the ground faces use, and each its number in the pick map (none past 255 of them), in the order the tiles and
     // their faces first use them (one after the other: the numbers are given by that order).
     let mut textures: HashMap<String, Option<Rgba>> = HashMap::new();
@@ -642,7 +664,66 @@ fn import_native(game: &GameData, are: &mg_gff::Struct) -> Result<Imported> {
         },
         notes,
         pick,
+        keep: keep_record(&model, tileset, &tileset_ref.to_string(), joins),
     })
+}
+
+/// What an export needs to place the original tiles again ([`crate::keep`]): each tile's model, rotation, height, path node,
+/// minimap and lights. A tile with no model, or a path node the engine has no layout for, is rebuilt whatever happens.
+#[cfg(not(target_family = "wasm"))]
+fn keep_record(model: &mg_area::AreaModel, tileset: &mg_set::Tileset, name: &str, joins: Vec<(usize, usize)>) -> crate::keep::Record {
+    let valid = |c: char| (c.is_ascii_uppercase() && c != 'P' && c != 'T') || ('a'..='x').contains(&c);
+    let tiles = model
+        .tiles
+        .iter()
+        .map(|t| {
+            let m = t.model.clone()?;
+            let s = tileset.tiles.get(usize::try_from(t.id).ok()?)?;
+            let path_node = s.path_node.as_deref().and_then(|p| p.trim().chars().next()).filter(|&c| valid(c))?;
+            let path_orientation = s.orientation.rem_euclid(360);
+            if path_orientation % 90 != 0 || t.orientation > 3 {
+                return None;
+            }
+            Some(crate::keep::Tile {
+                model: m,
+                orientation: t.orientation,
+                height: t.height,
+                path_node,
+                path_orientation,
+                visibility: (s.visibility_node.clone().unwrap_or_else(|| "A".into()), s.visibility_orientation),
+                minimap: s.image_map_2d.clone().unwrap_or_default(),
+                set_flags: [
+                    s.main_lights[0],
+                    s.main_lights[1],
+                    s.source_lights[0],
+                    s.source_lights[1],
+                    s.anim_loops[0],
+                    s.anim_loops[1],
+                    s.anim_loops[2],
+                ],
+                are: [
+                    t.main_lights[0],
+                    t.main_lights[1],
+                    t.source_lights[0],
+                    t.source_lights[1],
+                    u8::from(t.anim_loops[0]),
+                    u8::from(t.anim_loops[1]),
+                    u8::from(t.anim_loops[2]),
+                ],
+                fingerprint: String::new(),
+            })
+        })
+        .collect();
+    crate::keep::Record {
+        version: crate::keep::VERSION,
+        tileset: name.to_string(),
+        transition: tileset.general.transition,
+        env_map: tileset.general.env_map.clone().unwrap_or_else(|| "ttr01__ref01".into()),
+        grass: crate::keep::grass_section(&tileset.grass),
+        area: String::new(),
+        tiles,
+        joins,
+    }
 }
 
 /// The model faces each tile gets from the others' (`w` by `h` tiles): those whose middle is in its square, moved into its own.

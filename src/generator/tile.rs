@@ -8,10 +8,10 @@ use std::fmt::Write as _;
 use mg_mdl::{Face, Mesh};
 
 use super::{
-    ENTRANCE_DARK, Grid, MAT_DEEP_WATER, MAT_GRASS, MAT_NONWALK, MAT_WATER, Mapping, Painter, RENDER_STEP, TILE, TRANSITION, VOID_BELOW,
-    WALKABLE_NZ, WATER_METRES, Walk, aabb_body, baked_name, edge, entrance, entrance_rock, face_normal, grid, ground_blend, ground_normal,
-    height, minimap_name, mtr_name, normal_z, num, render_point, shadow_name, split, terrain_mesh, tile_level, tile_mtr, tile_name,
-    tiles_x, tiles_y, tileset_name, trimesh, trimesh_full, trimesh_with,
+    ENTRANCE_DARK, Grid, MAT_DEEP_WATER, MAT_GRASS, MAT_NONWALK, MAT_WATER, Mapping, Painter, RENDER_STEP, TILE, VOID_BELOW, WALKABLE_NZ,
+    WATER_METRES, Walk, aabb_body, baked_name, edge, entrance, entrance_rock, face_normal, grid, ground_blend, ground_normal, height,
+    minimap_name, mtr_name, normal_z, num, render_point, shadow_name, split, terrain_mesh, tile_level, tile_mtr, tile_name, tiles_x,
+    tiles_y, tileset_name, transition, trimesh, trimesh_full, trimesh_with,
 };
 use super::{mdl, overhang, simplify};
 use crate::{ambience, heightmap, objects, paint, shared, triplanar};
@@ -46,7 +46,7 @@ pub(super) fn tile_model(
     overhang: Option<&overhang::Overhang>,
 ) -> String {
     let (ox, oy) = (tx as f32 * TILE + TILE / 2.0, ty as f32 * TILE + TILE / 2.0);
-    let base = tile_level(tx, ty) as f32 * TRANSITION;
+    let base = tile_level(tx, ty) as f32 * transition();
     let mut g = grid(tx, ty, RENDER_STEP);
     let hm = heightmap::current();
     // A chasm: how far each vertex is under its rim. Its floor is black (with the void); its walls fade to black going down.
@@ -61,9 +61,9 @@ pub(super) fn tile_model(
     if let Some(h) = hm.as_deref().filter(|h| painter.is_some() && h.painted()) {
         let mut levels = std::collections::HashMap::new();
         for (x, y) in (tx.saturating_sub(1)..=tx + 1).flat_map(|x| (ty.saturating_sub(1)..=ty + 1).map(move |y| (x, y))) {
-            levels.insert((x, y), if (x, y) == (tx, ty) { base } else { tile_level(x, y) as f32 * TRANSITION });
+            levels.insert((x, y), if (x, y) == (tx, ty) { base } else { tile_level(x, y) as f32 * transition() });
         }
-        let level = |x: usize, y: usize| levels.get(&(x, y)).copied().unwrap_or_else(|| tile_level(x, y) as f32 * TRANSITION);
+        let level = |x: usize, y: usize| levels.get(&(x, y)).copied().unwrap_or_else(|| tile_level(x, y) as f32 * transition());
         let centre = |t: usize| t as f32 * TILE + TILE / 2.0;
         let area = split::Area {
             step: RENDER_STEP,
@@ -354,7 +354,9 @@ pub(super) fn tile_model(
             .objects
             .iter()
             .enumerate()
-            .filter(|(_, o)| !o.halo && o.max[0] > x0 && o.min[0] < x0 + TILE && o.max[1] > y0 && o.min[1] < y0 + TILE);
+            .filter(|(_, o)| !o.halo && o.max[0] > x0 && o.min[0] < x0 + TILE && o.max[1] > y0 && o.min[1] < y0 + TILE)
+            // (What an original tile kept as it was stands on: its own model draws it.)
+            .filter(|(i, _)| !kept_owner(*i));
         baked_nodes(&mut s, name, inside, [x0, y0], [ox, oy, base], mdl::Batches::new());
     }
     if let Some(water) = water_surface(tx, ty) {
@@ -379,6 +381,19 @@ pub(super) fn tile_model(
     }
     let _ = writeln!(s, "donemodel {name}");
     s
+}
+
+/// Whether baked object `i` came from an original tile the export keeps (an import's `@import:<name>:<xx><yy>...`).
+fn kept_owner(i: usize) -> bool {
+    let Some(hm) = heightmap::current() else { return false };
+    let Some(key) = hm.objects.get(i).and_then(|o| o.model.strip_prefix(paint::IMPORT)).and_then(|r| r.split_once(':')).map(|(_, k)| k)
+    else {
+        return false;
+    };
+    let (Some(tx), Some(ty)) = (key.get(0..2).and_then(|v| v.parse().ok()), key.get(2..4).and_then(|v| v.parse().ok())) else {
+        return false;
+    };
+    crate::keep::kept(tx, ty).is_some()
 }
 
 /// The baked ones of `list` (by their index in the scene) clipped to the tile whose low corner is `corner`, written as
@@ -499,7 +514,7 @@ pub(super) fn crlf(s: &str) -> Vec<u8> {
 /// hides it beyond the shore: the shore is where they meet, not the cells' edges.
 fn water_surface(tx: usize, ty: usize) -> Option<Grid> {
     let hm = heightmap::current().filter(|h| !h.water.is_empty())?;
-    water_cells(&hm, tx, ty, tile_level(tx, ty) as f32 * TRANSITION)
+    water_cells(&hm, tx, ty, tile_level(tx, ty) as f32 * transition())
 }
 
 /// [`water_surface`] over `hm`, for a tile whose ground is `base` metres up.
@@ -600,12 +615,20 @@ fn grass_section(g: Option<&Grass>) -> String {
 
 /// The generated tileset's `.set`, each tile with its path node letter and orientation (`nodes`, in tile order).
 pub(super) fn set_file(nodes: &[(char, u8)]) -> String {
+    // An import keeping original tiles: their tileset's height step, reflections and grass (unless the area sets its own grass).
+    let keep = crate::keep::plan().filter(|p| p.count() > 0);
+    let own_grass = heightmap::current().and_then(|h| h.atmosphere.as_ref().map(|a| a.get("grass").is_some_and(|g| !g.is_null())));
+    let grass = match &keep {
+        Some(k) if own_grass != Some(true) && !k.grass.is_empty() => k.grass.clone(),
+        _ => grass_section(grass().as_ref()),
+    };
     let mut s = format!(
-        "[GENERAL]\nName={}\nType=SET\nVersion=V1.0\nInterior=0\nHasHeightTransition=1\nEnvMap=ttr01__ref01\n\
-         Transition=5\nDisplayName=-1\nUnlocalizedName=Landscaper\nBorder=Ground\nDefault=Ground\nFloor=Ground\n\n\
-         {}",
+        "[GENERAL]\nName={}\nType=SET\nVersion=V1.0\nInterior=0\nHasHeightTransition=1\nEnvMap={}\n\
+         Transition={}\nDisplayName=-1\nUnlocalizedName=Landscaper\nBorder=Ground\nDefault=Ground\nFloor=Ground\n\n\
+         {grass}",
         tileset_name().to_uppercase(),
-        grass_section(grass().as_ref()),
+        keep.as_ref().map_or("ttr01__ref01", |k| k.env_map.as_str()),
+        num(transition()),
     );
     // Ground, and the area corners' own terrains and the boundary edges' own crossers, which only key the edge scenery (see edge.rs).
     let _ = write!(s, "[TERRAIN TYPES]\nCount={}\n\n[TERRAIN0]\nName=Ground\nStrRef=63635\n\n", 1 + edge::CORNERS.len());
@@ -627,6 +650,10 @@ pub(super) fn set_file(nodes: &[(char, u8)]) -> String {
         for tx in 0..tiles_x() {
             let i = ty * tiles_x() + tx;
             let ([top, right, bottom, left], [tl, tr, bl, br]) = edge::tile_entries(tx, ty);
+            if let Some(t) = keep.as_ref().and_then(|k| k.tiles.get(i)).and_then(Option::as_ref) {
+                s.push_str(&kept_entry(i, t, [tl, tr, bl, br], [&top, &right, &bottom, &left]));
+                continue;
+            }
             let _ = write!(
                 s,
                 "[TILE{i}]\nModel={}\nWalkMesh=msb01\nTopLeft={tl}\nTopLeftHeight=0\nTopRight={tr}\nTopRightHeight=0\n\
@@ -644,6 +671,20 @@ pub(super) fn set_file(nodes: &[(char, u8)]) -> String {
     }
     s.push_str("[GROUPS]\nCount=0\n");
     s
+}
+
+/// The `.set` section of tile `i`, an original tile kept as it was: its own model (and walkmesh), path node, minimap and lights,
+/// and the generated set's corners and edges (the edge scenery's keys).
+fn kept_entry(i: usize, t: &crate::keep::Tile, [tl, tr, bl, br]: [&str; 4], [top, right, bottom, left]: [&str; 4]) -> String {
+    let f = t.set_flags.map(u8::from);
+    format!(
+        "[TILE{i}]\nModel={}\nWalkMesh=msb01\nTopLeft={tl}\nTopLeftHeight=0\nTopRight={tr}\nTopRightHeight=0\n\
+         BottomLeft={bl}\nBottomLeftHeight=0\nBottomRight={br}\nBottomRightHeight=0\n\
+         Top={top}\nRight={right}\nBottom={bottom}\nLeft={left}\n\
+         MainLight1={}\nMainLight2={}\nSourceLight1={}\nSourceLight2={}\nAnimLoop1={}\nAnimLoop2={}\nAnimLoop3={}\n\
+         Doors=0\nSounds=0\nPathNode={}\nOrientation={}\nVisibilityNode={}\nVisibilityOrientation={}\nImageMap2D={}\n\n",
+        t.model, f[0], f[1], f[2], f[3], f[4], f[5], f[6], t.path_node, t.path_orientation, t.visibility.0, t.visibility.1, t.minimap
+    )
 }
 
 #[cfg(test)]
@@ -754,6 +795,38 @@ mod tests {
         let verts: Vec<usize> = s.lines().filter_map(|l| l.trim().strip_prefix("verts ")).map(|n| n.parse().unwrap()).collect();
         assert!(verts.iter().all(|&v| v <= mdl::NODE_VERTICES), "{verts:?}");
         assert_eq!(verts.iter().sum::<usize>(), 3 * n);
+    }
+
+    #[test]
+    fn a_kept_tile_names_the_original_model_path_node_and_minimap_beside_the_generated_ones() {
+        let t = crate::keep::Tile {
+            model: "ttr01_a01_01".into(),
+            orientation: 1,
+            height: 1,
+            path_node: 'c',
+            path_orientation: 270,
+            visibility: ("A".into(), 90),
+            minimap: "mitr01_a01".into(),
+            set_flags: [true, true, false, false, true, false, false],
+            are: [0; 7],
+            fingerprint: String::new(),
+        };
+        let e = kept_entry(7, &t, ["a", "b", "c", "d"], ["n", "e", "s", "w"]);
+        assert!(e.starts_with("[TILE7]\nModel=ttr01_a01_01\nWalkMesh=msb01\nTopLeft=a\n"), "{e}");
+        assert!(e.contains("\nTop=n\nRight=e\nBottom=s\nLeft=w\n"), "{e}");
+        assert!(e.contains("MainLight1=1\nMainLight2=1\nSourceLight1=0\nSourceLight2=0\nAnimLoop1=1\nAnimLoop2=0\n"), "{e}");
+        assert!(e.contains("\nPathNode=c\nOrientation=270\nVisibilityNode=A\nVisibilityOrientation=90\nImageMap2D=mitr01_a01\n\n"), "{e}");
+        // As a .set reads it, beside a generated tile.
+        let set = format!(
+            "[GENERAL]\nName=T\nTransition=3\n\n[TILES]\nCount=2\n\n{e}[TILE8]\nModel=lsp01_x1y0\nWalkMesh=msb01\nPathNode=A\nOrientation=0\nImageMap2D=lsm01_x1y0\n\n"
+        )
+        .replace("[TILE7]", "[TILE0]")
+        .replace("[TILE8]", "[TILE1]");
+        let parsed = mg_set::Tileset::parse(set.as_bytes(), mg_core::Codepage::default()).unwrap();
+        assert_eq!((parsed.tiles[0].model.as_str(), parsed.tiles[1].model.as_str()), ("ttr01_a01_01", "lsp01_x1y0"));
+        assert_eq!((parsed.tiles[0].path_node.as_deref(), parsed.tiles[0].orientation), (Some("c"), 270));
+        assert_eq!(parsed.tiles[0].image_map_2d.as_deref(), Some("mitr01_a01"));
+        assert_eq!(parsed.general.transition, 3.0);
     }
 
     #[test]

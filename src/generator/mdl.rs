@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use super::{TILE, TRANSITION, WALKABLE_NZ, Walk, ground_normal, height, render_point, tile_level};
+use super::{TILE, WALKABLE_NZ, Walk, ground_normal, height, render_point, tile_level, transition};
 use crate::triplanar;
 
 /// A grid of vertices over one tile, in the tile's own coordinates (centred: -5..5), and its triangles.
@@ -21,7 +21,7 @@ pub(super) struct Grid {
 pub(super) fn grid(tx: usize, ty: usize, step: f32) -> Grid {
     let n = (TILE / step).round() as usize;
     let (ox, oy) = (tx as f32 * TILE, ty as f32 * TILE);
-    let base = tile_level(tx, ty) as f32 * TRANSITION;
+    let base = tile_level(tx, ty) as f32 * transition();
     let mut verts = Vec::with_capacity((n + 1) * (n + 1));
     for j in 0..=n {
         for i in 0..=n {

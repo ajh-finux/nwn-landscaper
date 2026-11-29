@@ -114,6 +114,10 @@ pub struct Regions {
     faces: Vec<([u32; 3], bool)>,
     /// The layouts a tile no layout fits may take instead (see [`serve_lone_regions`]), by letter and orientation.
     lone: Option<Vec<(char, u8)>>,
+    /// A tile whose layout is given ([`Regions::fix`]): an original tile an import keeps.
+    fixed: bool,
+    /// The layout to take among equals ([`Regions::prefer`]).
+    preferred: Option<(char, u8)>,
 }
 
 impl Regions {
@@ -180,7 +184,7 @@ impl Regions {
             at.insert(key(p), region);
         }
         let face_region = (0..faces.len()).map(|i| faces[i].1.then(|| find(&mut parent, i))).collect();
-        Regions { at, face_region, verts: verts.to_vec(), faces: faces.to_vec(), lone: None }
+        Regions { at, face_region, verts: verts.to_vec(), faces: faces.to_vec(), lone: None, fixed: false, preferred: None }
     }
 
     /// Walkable faces in regions that touch the tile border but belong to no
@@ -212,6 +216,17 @@ impl Regions {
 
     /// Whether the layout fits: every node joins only points of one region, and no two nodes share a region (the engine maps each node
     /// to its own region of the walkmesh, and crashes in FindClosestRegion otherwise).
+    /// Gives the tile one layout, whatever its walkmesh: an original tile kept as it was has its own tileset's.
+    pub fn fix(&mut self, letter: char, orientation: u8) {
+        self.lone = Some(vec![(letter, orientation)]);
+        self.fixed = true;
+    }
+
+    /// The layout to take when others score no better: a rebuilt tile's original one, whose exits its kept neighbours' meet.
+    pub fn prefer(&mut self, letter: char, orientation: u8) {
+        self.preferred = Some((letter, orientation));
+    }
+
     pub fn allows(&self, l: &Layout) -> bool {
         if let Some(lone) = &self.lone {
             return lone.contains(&(l.letter, l.orientation));
@@ -239,7 +254,7 @@ impl Regions {
 /// tiles were given layouts.
 pub fn serve_lone_regions(layouts: &[Layout], regions: &mut [Regions], width: usize, cut_off: &[usize]) -> usize {
     let fit: Vec<Vec<usize>> = regions.iter().map(|r| (0..layouts.len()).filter(|&i| r.allows(&layouts[i])).collect()).collect();
-    let lone: Vec<usize> = (0..regions.len()).filter(|&t| fit[t].is_empty() || cut_off.contains(&t)).collect();
+    let lone: Vec<usize> = (0..regions.len()).filter(|&t| !regions[t].fixed && (fit[t].is_empty() || cut_off.contains(&t))).collect();
     let mut served = 0;
     for &t in &lone {
         let found = if fit[t].is_empty() {
@@ -475,8 +490,12 @@ pub fn choose(layouts: &[Layout], regions: &[Regions], width: usize, height: usi
     }
     lap("allowed");
     // Start from the layout with the most exits, fewest nodes.
-    let mut pick: Vec<Option<usize>> =
-        allowed.iter().map(|c| c.iter().copied().max_by_key(|&i| (exits(i).len(), usize::MAX - layouts[i].nodes.len()))).collect();
+    let preferred = |t: usize, i: usize| regions[t].preferred == Some((layouts[i].letter, layouts[i].orientation));
+    let mut pick: Vec<Option<usize>> = allowed
+        .iter()
+        .enumerate()
+        .map(|(t, c)| c.iter().copied().max_by_key(|&i| (preferred(t, i), exits(i).len(), usize::MAX - layouts[i].nodes.len())))
+        .collect();
     for _pass in 0..6 {
         let mut changed = false;
         for t in 0..pick.len() {
@@ -500,7 +519,7 @@ pub fn choose(layouts: &[Layout], regions: &[Regions], width: usize, height: usi
                         None => s += 1, // the area's border: harmless
                     }
                 }
-                s * 100 - layouts[i].nodes.len() as i64
+                s * 100 - layouts[i].nodes.len() as i64 + if preferred(t, i) { 50 } else { 0 }
             };
             let best = allowed[t].iter().copied().max_by_key(|&i| score(i, &pick));
             if best != pick[t] && best.map(|b| score(b, &pick)) > pick[t].map(|p| score(p, &pick)) {
@@ -512,9 +531,15 @@ pub fn choose(layouts: &[Layout], regions: &[Regions], width: usize, height: usi
             break;
         }
     }
+    if let Some(t) = std::env::var("LS_DEBUG_TILE").ok().and_then(|v| v.parse::<usize>().ok()) {
+        eprintln!("tile {t}: picked {:?}", pick[t].map(|i| (layouts[i].letter, layouts[i].orientation)));
+    }
     lap("passes");
     if std::env::var_os("LS_NO_UNBREAK").is_none() {
         pick = remove_bad_crossings(layouts, regions, &allowed, pick, &neighbour);
+    }
+    if let Some(t) = std::env::var("LS_DEBUG_TILE").ok().and_then(|v| v.parse::<usize>().ok()) {
+        eprintln!("tile {t}: after unbreak {:?}", pick[t].map(|i| (layouts[i].letter, layouts[i].orientation)));
     }
     lap("unbreak");
     if std::env::var_os("LS_DEBUG_BREAKS").is_some() {
@@ -704,6 +729,10 @@ fn remove_bad_crossings(
     for _round in 0..8 {
         let mut improved = false;
         for t in 0..pick.len() {
+            // A rebuilt tile on its original layout meets its kept neighbours as the original tileset did: left so.
+            if regions[t].preferred.is_some() && pick[t].map(|i| (layouts[i].letter, layouts[i].orientation)) == regions[t].preferred {
+                continue;
+            }
             for &i in &allowed[t] {
                 if Some(i) == pick[t] {
                     continue;

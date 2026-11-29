@@ -51,7 +51,7 @@ pub(crate) const TILE_METRES: f32 = TILE;
 /// soft.rs's CONTRAST, for the blend shader.
 pub(crate) const LUM_CONTRAST: f32 = soft::CONTRAST;
 pub(crate) use self::terrain::{CLIFF_OVERRIDE, FLAT_OVERRIDE, RUGGED_OVERRIDE, blocked, height};
-use self::terrain::{TRANSITION, flat, ground_normal, in_void, render_point, rugged, tile_level};
+use self::terrain::{flat, ground_normal, in_void, render_point, rugged, tile_level, transition};
 use self::tile::{crlf, set_file, surfaced, tile_model, tile_wok};
 use crate::{heightmap, paint, shared};
 use std::fmt::Write as _;
@@ -126,7 +126,7 @@ const VOID_BELOW: f32 = 0.3;
 /// The loaded area's ambience sorted into its tiles, from the installed particle pack (see `ambience`).
 fn ambience_plan() -> crate::ambience::Plan {
     let list = heightmap::current().map_or_default(|h| h.ambience.clone());
-    crate::ambience::plan(&list, crate::ambience::installed(), (tiles_x(), tiles_y()), |tx, ty| tile_level(tx, ty) as f32 * TRANSITION)
+    crate::ambience::plan(&list, crate::ambience::installed(), (tiles_x(), tiles_y()), |tx, ty| tile_level(tx, ty) as f32 * transition())
 }
 
 fn tile_name(tx: usize, ty: usize) -> String {
