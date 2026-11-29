@@ -124,8 +124,9 @@ landscaper export docs/assets/showcase/areas/lsplains.json
 ### check
 
 The export's analysis of an area file (either kind `export` takes), without building anything, as the editor's Check paths
-does: a summary line, then each warning and where it is. `--json` prints the whole report. An object, thing or entrance more than 10 m outside the area, an object scaled outside 0.1 to 5, or a
-value that isn't a number stops the check and the export with a message naming it.
+does: a summary line, then each warning and where it is. `--json` prints the whole report. An object, thing or entrance more
+than 10 m outside the area, an object scaled outside 0.1 to 5, or a value that isn't a number stops the check and the export
+with a message naming it.
 
 ```sh
 landscaper check ~/.local/share/landscaper/areas/elmwood.json

@@ -21,8 +21,9 @@ the release's clips into the site when it builds it. The area itself, as the Lan
 `areas/`, named in the entry's `area`. An entry with no still and no clip shows "Clip to come".
 
 Then measure it: `node scripts/measure-showcase.mjs LANDSCAPER lsname` (with `NWN_ROOT` set) exports it with that
-`landscaper` from an empty cache, as the editor's Export does, and writes its `tiles`, `hak_bytes` and `baked` into the entry. Run it with no area name after an engine change that changes what an export writes: it measures them
-all (25 minutes on eight slow cores); then update the Vault page's captions (`vault/page.yml`) to match.
+`landscaper` from an empty cache, as the editor's Export does, and writes its `tiles`, `hak_bytes` and `baked` into the entry.
+Run it with no area name after an engine change that changes what an export writes: it measures them all (25 minutes on
+eight slow cores); then update the Vault page's captions (`vault/page.yml`) to match.
 
 The editor carries the same folder (but the clips) as its `showcase/`, for **File → Open a showcase**:
 `scripts/pack-showcase.sh` copies it wherever the editor is packed.
