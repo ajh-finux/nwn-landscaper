@@ -9,7 +9,8 @@
 //!   more than [`MISS`] (a road's groove, a ditch, a bank), is drawn at the samples' 0.625 m. Cells meet without cracks: an edge takes
 //!   the finer side's vertices, and an edge on the area's border takes every vertex of the tile's own outline.
 //! - **Its texture:** one [`HALO_BAKE`] pixel picture a halo tile, the paint and the baked shade in it; the ring touching the area
-//!   at [`RING_BAKE`], since a player standing at a canvas's cut sees it as close as the tile beside it.
+//!   at [`RING_BAKE`], or the area's own bake beside a canvas's cut, which a player crosses and so sees as close as the tile
+//!   beside it.
 //! - **Water:** the halo's wet samples as rectangles at their level.
 //! - **Trees:** the halo's baked objects, each drawn by the boundary tile nearest it. A tree [`CARD_FROM`] or more past the edge is
 //!   cards (`cards`), the rest their models.
@@ -33,14 +34,20 @@ const COARSE: f32 = 2.5;
 const FINE: usize = 4;
 /// The picture of a halo tile (pixels a side): its paint and shade.
 pub(super) const HALO_BAKE: u32 = 128;
-/// The picture of a halo tile touching the area (pixels a side), at most the area's own bake. At 128 px a canvas's cut showed as a
-/// line where the ground went soft; in game shots 256 px showed no line, and saves 8.5 MB on a 16 by 16 area against 512 px.
+/// The picture of a halo tile touching the area's outer edge (pixels a side), at most the area's own bake: in game shots of a
+/// road leaving the grassland showcase it showed no line, and saves 8.5 MB on a 16 by 16 area against 512 px. At a canvas's cut
+/// a low camera saw a soft line at 256 px, so the ring there is baked at the area's own size; at 128 px a cut showed a band.
 pub(super) const RING_BAKE: u32 = 256;
-/// The picture size of halo tile (i, j) round an `nx` by `ny` area: [`RING_BAKE`] for the ring touching it (seen from the edge as
-/// close as its own tiles), [`HALO_BAKE`] beyond.
-fn halo_bake(i: i64, j: i64, nx: i64, ny: i64) -> u32 {
+/// The picture size of halo tile (i, j) round an `nx` by `ny` area whose sides `cuts` are a canvas's cuts ([`Halo::cuts`]): for
+/// the ring touching it, the area's own bake beside a cut and [`RING_BAKE`] beside an outer edge; [`HALO_BAKE`] beyond.
+fn halo_bake(i: i64, j: i64, nx: i64, ny: i64, cuts: [bool; 4]) -> u32 {
     let ring = |v: i64, n: i64| if v < 0 { -v } else { v - n + 1 };
-    if ring(i, nx).max(ring(j, ny)) <= 1 { RING_BAKE.min(super::painter::bake_size()) } else { HALO_BAKE }
+    if ring(i, nx).max(ring(j, ny)) > 1 {
+        return HALO_BAKE;
+    }
+    let by_cut = (i < 0 && cuts[0]) || (i >= nx && cuts[1]) || (j < 0 && cuts[2]) || (j >= ny && cuts[3]);
+    let full = super::painter::bake_size();
+    if by_cut { full } else { RING_BAKE.min(full) }
 }
 
 /// A coarse cell whose ground the 2.5 m grid misses by more than this (m) is drawn at the samples' spacing.
@@ -239,7 +246,7 @@ impl Overhang {
                 let s = |a: usize, b: usize| shade[b * SHADE + a];
                 (s(a, b) * (1.0 - tx) + s(a + 1, b) * tx) * (1.0 - ty) + (s(a, b + 1) * (1.0 - tx) + s(a + 1, b + 1) * tx) * ty
             };
-            let size = halo_bake(i, j, nx, ny);
+            let size = halo_bake(i, j, nx, ny, hm.halo.as_ref().map_or([false; 4], |h| h.cuts));
             let colour = painter.map(|p| p.bake_square(ox, oy, size));
             let picture = paint::picture(size, size, |px, py| {
                 let (u, v) = ((px as f32 + 0.5) / size as f32, (py as f32 + 0.5) / size as f32);
@@ -641,13 +648,22 @@ mod tests {
     }
 
     #[test]
-    fn the_ring_touching_the_area_is_baked_sharper_than_the_rest() {
-        let full = RING_BAKE.min(super::super::painter::bake_size());
+    fn the_ring_touching_the_area_is_baked_sharper_than_the_rest_and_sharpest_at_a_cut() {
+        let full = super::super::painter::bake_size();
+        let outer = RING_BAKE.min(full);
         for (i, j) in [(-1, -1), (-1, 3), (4, 0), (2, -1), (4, 4)] {
-            assert_eq!(halo_bake(i, j, 4, 4), full, "({i}, {j})");
+            assert_eq!(halo_bake(i, j, 4, 4, [false; 4]), outer, "({i}, {j})");
         }
         for (i, j) in [(-2, 0), (5, 2), (0, -5), (-2, -2), (5, 5)] {
-            assert_eq!(halo_bake(i, j, 4, 4), HALO_BAKE, "({i}, {j})");
+            assert_eq!(halo_bake(i, j, 4, 4, [true; 4]), HALO_BAKE, "({i}, {j})");
+        }
+        // A cut on the west (i below 0): its ring and the corners it shares at the area's own bake, the other sides' ring not.
+        let west = [true, false, false, false];
+        for (i, j) in [(-1, 0), (-1, 3), (-1, -1), (-1, 4)] {
+            assert_eq!(halo_bake(i, j, 4, 4, west), full, "({i}, {j})");
+        }
+        for (i, j) in [(4, 0), (2, -1), (2, 4), (4, 4)] {
+            assert_eq!(halo_bake(i, j, 4, 4, west), outer, "({i}, {j})");
         }
     }
 

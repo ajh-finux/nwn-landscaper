@@ -412,6 +412,8 @@ pub fn area(canvas: &str, header: &Header, g: &Ground, p: &Piece, crossings: &[C
     });
     if halo > 0 {
         h["halo"] = halo.into();
+        // (a side inside the canvas is a cut: its halo is the neighbouring ground a player crosses onto)
+        h["haloCuts"] = json!([p.x > 0, (p.x + p.w) * TILE_SAMPLES + 1 < g.w, p.y > 0, (p.y + p.h) * TILE_SAMPLES + 1 < g.h]);
     }
     if !palette.is_empty() {
         h["palette"] = Value::Array(palette);
@@ -819,6 +821,9 @@ mod tests {
         assert_eq!(a.header["tagPrefix"], "rivl");
         assert_eq!(a.header["module"], "rivl");
         assert_eq!(a.materials.len(), fw * fw);
+        // Its west side meets the other piece (a cut); the rest is the canvas's edge. And the other way round for that one.
+        assert_eq!(a.header["haloCuts"], json!([true, false, false, false]));
+        assert_eq!(area("rivl", &h, &g, &list[0], &[], 16).unwrap().header["haloCuts"], json!([false, true, false, false]));
         assert!(a.blend.is_empty(), "no layer on the canvas: none in the piece");
         // A blend layer on the canvas: cut out with the paint, two bytes a sample.
         let mut g = g;
