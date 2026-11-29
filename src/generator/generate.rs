@@ -227,6 +227,7 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     progress::tiles(tile_work(&tiles, painter.as_ref(), strength), threads);
     let pre_loop = gen_start.elapsed().as_secs_f32();
     let no_surfaces = std::env::var_os("LS_NO_SURFACES").is_some();
+    let full_walkmesh = std::env::var_os("LS_FULL_WALKMESH").is_some();
     // Thread time of each step, summed over the tiles (LS_TIMING).
     let ph: [std::sync::atomic::AtomicU64; 6] = Default::default();
     let made = in_parallel(&tiles, |(tx, ty)| -> Result<TileFiles> {
@@ -247,10 +248,12 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         phase(2);
         let name = tile_name(tx, ty);
         let raw = walkmesh(tx, ty);
-        let faces = raw.faces.len();
         // The game's surfaces from here on (the plan knows walkable or not).
         // LS_NO_SURFACES: grass and non-walkable only (experiments).
         let w = if no_surfaces { raw } else { surfaced(&raw, tx, ty, painter.as_ref()) };
+        // Fewer faces where it is plain, the same ground and surfaces (LS_FULL_WALKMESH: the plan's, to compare).
+        let w = if full_walkmesh { w } else { w.simplified() };
+        let faces = w.faces.len();
         phase(0);
         let mut mtrs = Vec::new();
         let particles = pack.zip(ambience.tiles.get(&(tx, ty))).map(|(p, b)| (b.as_slice(), p));

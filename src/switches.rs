@@ -45,6 +45,7 @@ pub const SWITCHES: &[(&str, &str, Effect)] = {
         // The tiles' files.
         ("LS_BAKE", "pixels a side of each tile's baked texture (a power of two; default 512)", X),
         ("LS_FULL_GROUND", "each tile's ground as the whole 0.5 m grid, not simplified where it is plain", X),
+        ("LS_FULL_WALKMESH", "each tile's walkmesh as the plan made it, not simplified where it is plain", X),
         ("LS_GROUND_HEIGHT", "how far the simplified ground may stray from the grid, in metres (default 0.01)", X),
         ("LS_GROUND_ANGLE", "how far the simplified ground's normals may turn from the grid's, in degrees (default 1)", X),
         ("LS_SHADOW", "how dark baked shadows are, 0 to 1, over the editor's setting", X),
