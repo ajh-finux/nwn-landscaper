@@ -4,6 +4,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 import { randomUUID } from 'node:crypto';
+import { brushRadius } from './brush-schema.mjs';
 
 const origin = new URL(process.env.LANDSCAPER_URL || 'http://127.0.0.1:8765');
 if(origin.protocol!=='http:' || !['127.0.0.1','localhost','[::1]'].includes(origin.hostname)) throw new Error('MCP adapter requires a loopback HTTP editor URL');
@@ -98,7 +99,7 @@ serveStdio(()=>{
     const jsonObject=z.record(z.string(),z.json());
     const edit=z.discriminatedUnion('type',[
         z.object({type:z.literal('water'),action:z.enum(['set','remove']),x:metre,y:metre,level:z.number().finite().min(-1000).max(1000).optional()}),
-        z.object({type:z.literal('brush'),tool:z.enum(['raise','lower','smooth','flatten','paint','dig']),radius:z.number().min(.625).max(25),strength:z.number().min(0).max(1),points:z.array(point.extend({dt:z.number().min(.001).max(.1)})).min(1).max(64),level:z.number().finite().optional(),texture:z.string().max(64).optional()}),
+        z.object({type:z.literal('brush'),tool:z.enum(['raise','lower','smooth','flatten','paint','dig']),radius:brushRadius,strength:z.number().min(0).max(1),points:z.array(point.extend({dt:z.number().min(.001).max(.1)})).min(1).max(64),level:z.number().finite().optional(),texture:z.string().max(64).optional()}),
         z.object({type:z.literal('room'),from:point,to:point,level:z.number().finite(),texture:z.string().max(64).optional()}),
         z.object({type:z.literal('ramp'),from:point,to:point,width:z.number().min(6).max(50),rise:z.number().finite().optional(),keepWalkable:z.boolean().optional(),step:z.number().min(.05).max(2).optional(),carve:z.boolean().optional()}),
         z.object({type:z.literal('descent'),from:point,to:point,floors:z.number().int().min(2).max(16),drop:z.number().min(.1).max(100),clearance:z.number().min(2).max(20),flip:z.boolean().optional(),texture:z.string().max(64).optional()}),
@@ -107,7 +108,7 @@ serveStdio(()=>{
         z.object({type:z.literal('remove'),identity:z.string().max(160)}),
         z.object({type:z.literal('restore'),identity:z.string().max(160)}),
         z.object({type:z.literal('revert'),identity:z.string().max(160),part:z.enum(['movement','properties','all'])}),
-        z.object({type:z.literal('scatter'),action:z.enum(['add','remove']),x:metre,y:metre,radius:z.number().min(.625).max(25),count:z.number().int().min(1).max(100).optional(),seed:z.number().int().min(0).max(4294967295).optional(),spacing:z.number().min(.1).max(25).optional(),minScale:z.number().min(.1).max(5).optional(),maxScale:z.number().min(.1).max(5).optional(),models:z.array(jsonObject).max(32).optional(),avoidSteep:z.boolean().optional(),solid:z.boolean().optional()}),
+        z.object({type:z.literal('scatter'),action:z.enum(['add','remove']),x:metre,y:metre,radius:brushRadius,count:z.number().int().min(1).max(100).optional(),seed:z.number().int().min(0).max(4294967295).optional(),spacing:z.number().min(.1).max(25).optional(),minScale:z.number().min(.1).max(5).optional(),maxScale:z.number().min(.1).max(5).optional(),models:z.array(jsonObject).max(32).optional(),avoidSteep:z.boolean().optional(),solid:z.boolean().optional()}),
         z.object({type:z.literal('entrance'),action:z.enum(['create','update','remove']),id:z.number().int().positive().optional(),properties:jsonObject.optional()}),
         z.object({type:z.literal('properties'),properties:jsonObject})
     ]);
@@ -122,7 +123,7 @@ serveStdio(()=>{
     tool('transform_group','Atomically move and rotate a saved group about its first member. Supply all members in saved order with inspected expected poses. Angle in radians, positive east toward north.',{id:groupId,members:z.array(groupMember).min(2).max(1024),dx:z.number().finite(),dy:z.number().finite(),angle:z.number().min(-Math.PI*2).max(Math.PI*2),operation_id},({operation_id:op,...args})=>command({type:'group-transform',...args},op));
     tool('move_object','Move an ungrouped visible object in area metres; globally undoable. For saved group members use transform_group with all inspected poses.',{identity,x:metre,y:metre,bearing:z.number().min(-Math.PI*2).max(Math.PI*2).optional(),operation_id},({operation_id,...args})=>command({type:'move',...args},operation_id));
     tool('terrain_stroke','Apply one bounded, globally undoable Raise/Lower/Smooth stroke. Maximum 64 m path, 64 points, 0.1 seconds per point.',{
-        tool:z.enum(['raise','lower','smooth']),radius:z.number().min(.625).max(25),strength:z.number().min(0).max(1),
+        tool:z.enum(['raise','lower','smooth']),radius:brushRadius,strength:z.number().min(0).max(1),
         points:z.array(z.object({x:metre,y:metre,dt:z.number().min(.001).max(.1)})).min(1).max(64),operation_id},({operation_id,...args})=>command({type:'terrain',...args},operation_id));
     for(const type of ['undo','redo'])tool(type,`${type} the most recent shared map action, regardless of contributor.`,{operation_id},({operation_id})=>command({type},operation_id));
     tool('checkpoint','Save through the host and retain an explicit revision checkpoint.',{label:z.string().max(160).default('AI checkpoint'),operation_id},({label,operation_id})=>command({type:'checkpoint',label},operation_id));
