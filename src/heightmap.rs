@@ -368,6 +368,11 @@ pub(crate) fn read(json_path: &Path) -> Result<Arc<Heightmap>> {
     };
     // An enclosed area whose roof follows the floor: the rock is cut down to `clearance` over the nearest open ground.
     let enclosed = matches!(j["kind"].as_str(), Some("underground" | "interior"));
+    // (a cave's rock, before the ceiling cuts it: never a chasm's rim)
+    let rock: Vec<bool> = match (enclosed, j["roof"].as_f64()) {
+        (true, Some(roof)) => data.iter().map(|&h| h >= roof as f32 - VOID_BELOW).collect(),
+        _ => Vec::new(),
+    };
     let ceiling = match (enclosed, j["roof"].as_f64(), j["clearance"].as_f64()) {
         (true, Some(roof), Some(clearance)) if clearance > 0.0 => fit_ceiling(&mut data, fw, roof as f32, clearance as f32),
         _ => Vec::new(),
@@ -396,7 +401,7 @@ pub(crate) fn read(json_path: &Path) -> Result<Arc<Heightmap>> {
     // A chasm: its samples dropped under their rims (after the ceiling: a chasm is open ground).
     // (fitted with the halo in view: a rim near the edge may be the neighbour's ground, and both pieces of a cut fit it alike)
     let chasm = chasm_of(&j["chasm"], fw * fh)?;
-    let rim = if chasm.iter().any(|&c| c) { fit_chasm(&mut data, fw, &chasm) } else { Vec::new() };
+    let rim = if chasm.iter().any(|&c| c) { fit_chasm(&mut data, fw, &chasm, &rock) } else { Vec::new() };
     let water = match j["water"].as_array().filter(|b| !b.is_empty()) {
         Some(bodies) => {
             let bodies: Vec<Body> = bodies
@@ -718,14 +723,19 @@ pub fn lights_of(list: &serde_json::Value, tiles: usize) -> Result<Vec<[u8; 2]>>
 
 /// Drops the chasm (`chasm`, one flag a sample, rows `width` wide): every chasm sample's rim is the height of the nearest sample
 /// that is not in it (breadth first, east, west, north, south in turn, as [`fit_ceiling`] and the editor's `chasmFit` go), and
-/// it is lowered to [`CHASM_DEPTH`] under that rim. Returns each sample's rim (an open sample's is its own height; with no open
-/// sample at all, every sample's own).
-pub fn fit_chasm(data: &mut [f32], width: usize, chasm: &[bool]) -> Vec<f32> {
+/// it is lowered to [`CHASM_DEPTH`] under that rim. A cave's `rock` (one flag a sample; empty outdoors) is never a rim: a chasm
+/// against a wall drops under the floor beside it, and the rock's own rim is that floor, so the wall stays lit down to the floor
+/// ([`Heightmap::chasm_fall`]). Returns each sample's rim (an open sample's is its own height; with no open sample at all,
+/// every sample's own).
+pub fn fit_chasm(data: &mut [f32], width: usize, chasm: &[bool], rock: &[bool]) -> Vec<f32> {
     let height = data.len() / width;
     let mut from = vec![usize::MAX; data.len()];
     let mut queue = std::collections::VecDeque::new();
+    let floor = |k: usize| !chasm[k] && !rock.get(k).copied().unwrap_or(false);
+    // (no floor outside the chasm at all: the rock is its rim after all)
+    let any_floor = (0..data.len()).any(floor);
     for k in 0..data.len() {
-        if !chasm[k] {
+        if if any_floor { floor(k) } else { !chasm[k] } {
             from[k] = k;
             queue.push_back(k);
         }
@@ -868,6 +878,16 @@ impl Heightmap {
             return 0.0;
         }
         self.bilinear(&g, x, y, |k| g.rim[k] - g.data[k]).max(0.0)
+    }
+
+    /// [`Heightmap::chasm_depth`] not cut at 0: a cave's rock is its height over the nearest floor under 0, so a wall from it
+    /// down into a chasm fades from the floor's level, not from the rock's top.
+    pub fn chasm_fall(&self, x: f32, y: f32) -> f32 {
+        let g = self.grids();
+        if g.rim.is_empty() {
+            return 0.0;
+        }
+        self.bilinear(&g, x, y, |k| g.rim[k] - g.data[k])
     }
 
     /// Whether (x, y) is in a chasm: more than [`CHASM_BELOW`] under its rim.
@@ -1199,13 +1219,25 @@ mod tests {
     fn a_chasm_drops_under_its_nearest_rim() {
         // A row: ground at 5, two chasm samples, ground at 12.
         let mut d = vec![5.0, 9.0, 9.0, 12.0];
-        let rim = fit_chasm(&mut d, 4, &[false, true, true, false]);
+        let rim = fit_chasm(&mut d, 4, &[false, true, true, false], &[]);
         assert_eq!(rim, vec![5.0, 5.0, 12.0, 12.0]);
         assert_eq!(d, vec![5.0, 5.0 - CHASM_DEPTH, 12.0 - CHASM_DEPTH, 12.0]);
         // All of it chasm: no rim, each sample drops from its own height.
         let mut d = vec![3.0, 4.0];
-        assert_eq!(fit_chasm(&mut d, 2, &[true, true]), vec![3.0, 4.0]);
+        assert_eq!(fit_chasm(&mut d, 2, &[true, true], &[]), vec![3.0, 4.0]);
         assert_eq!(d, vec![3.0 - CHASM_DEPTH, 4.0 - CHASM_DEPTH]);
+    }
+
+    #[test]
+    fn in_a_cave_a_chasm_s_rim_is_the_floor_never_the_rock() {
+        // A row: rock cut to its ceiling at 8, a chasm against it, floor at 2. The rock is nearer in the breadth-first order.
+        let mut d = vec![8.0, 2.0, 2.0];
+        let rim = fit_chasm(&mut d, 3, &[false, true, false], &[true, false, false]);
+        assert_eq!(rim, vec![2.0, 2.0, 2.0]);
+        assert_eq!(d, vec![8.0, 2.0 - CHASM_DEPTH, 2.0]);
+        // Rock and chasm only: the rock is the rim after all.
+        let mut d = vec![8.0, 2.0];
+        assert_eq!(fit_chasm(&mut d, 2, &[false, true], &[true, false]), vec![8.0, 8.0]);
     }
 
     #[test]
@@ -1235,6 +1267,24 @@ mod tests {
         // No chasm: no rims, nothing in one.
         let plain = read(&area("plain", serde_json::json!({}), None)).unwrap();
         assert!(plain.rim.is_empty() && !plain.in_chasm(x, y));
+    }
+
+    #[test]
+    fn a_cave_s_chasm_against_a_wall_drops_under_the_floor_and_the_wall_is_lit_down_to_it() {
+        // A cave (roof 11, 6 m of headroom): rock south of row 20, floor at 2 from it on, and a chasm along row 20, against the rock.
+        let n = 3 * 16 + 1;
+        let heights = (0..n * n).map(|k| if k / n < 20 { 11.0 } else { 2.0 }).collect();
+        let header = serde_json::json!({ "kind": "underground", "roof": 11.0, "clearance": 6.0, "chasm": [[20 * n, n]] });
+        let hm = read(&area("cave-chasm", header, Some(heights))).unwrap();
+        let x = 10.0;
+        assert_eq!(hm.at(x, 20.0 * 0.625), 2.0 - CHASM_DEPTH);
+        assert_eq!(hm.chasm_depth(x, 20.0 * 0.625), CHASM_DEPTH);
+        // The rock beside it (cut to its ceiling, 8) is 6 m over that floor: not in the chasm, its wall fading from the floor's level.
+        let rock = 19.0 * 0.625;
+        assert_eq!(hm.roof_at(x, rock), Some(8.0));
+        assert_eq!(hm.chasm_depth(x, rock), 0.0);
+        assert_eq!(hm.chasm_fall(x, rock), -6.0);
+        assert!(!hm.in_chasm(x, rock));
     }
 
     #[test]

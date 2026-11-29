@@ -35,9 +35,10 @@ pub fn chasm_fade(t: f32) -> f32 {
     (1.0 - t / CHASM_DARK).clamp(0.0, 1.0).powf(1.6)
 }
 
-/// The fade texture's `u` for a vertex `t` of the way down: on its pixels' centres, so neither end blends with the other.
+/// The fade texture's `u` for a vertex `t` of the way down: on its pixels' centres, so neither end blends with the other. Above
+/// the rim (`t` under 0, a cave's rock) it goes on left of the texture, which clamps white: the face is lit down to the rim.
 pub fn chasm_fade_u(t: f32) -> f32 {
-    (0.5 + t.clamp(0.0, 1.0) * (FADE_WIDTH - 1) as f32) / FADE_WIDTH as f32
+    (0.5 + t.clamp(-4.0, 1.0) * (FADE_WIDTH - 1) as f32) / FADE_WIDTH as f32
 }
 
 /// Builds `<hak_dir>/ls_textures.hak` unless it is up to date; whether it was built.

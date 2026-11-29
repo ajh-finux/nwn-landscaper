@@ -51,7 +51,7 @@ pub(super) fn tile_model(
     let hm = heightmap::current();
     // A chasm: how far each vertex is under its rim. Its floor is black (with the void); its walls fade to black going down.
     let chasm = heightmap::current().filter(|h| !h.rim.is_empty());
-    let depth = |v: [f32; 3]| chasm.as_ref().map_or(0.0, |h| h.chasm_depth(v[0] + ox, v[1] + oy));
+    let depth = |v: [f32; 3]| chasm.as_ref().map_or(0.0, |h| h.chasm_fall(v[0] + ox, v[1] + oy));
     let mut parts: [Vec<[u32; 3]>; 4] = Default::default();
     for &t in &g.tris {
         parts[part(hm.as_deref(), t.map(|v| g.verts[v as usize]), [ox, oy, base]) as usize].push(t);

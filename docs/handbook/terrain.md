@@ -62,7 +62,8 @@ it or across it. Shift-drag fills it in again, the ground as it was.
   nothing.
 - To cross a chasm, leave a strip of ground at least 6 m wide over the middle of a tile's edge: the game's pathfinding crosses
   from tile to tile only there.
-- Outdoor areas only.
+- In a cave or an interior it opens only in dug floor: the rock stays, so a chasm stops at the walls, and the ceiling over it
+  stays where it was.
 
 ## Cave mouths
 

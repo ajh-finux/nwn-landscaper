@@ -56,7 +56,7 @@ rim nobody climbs down, a gap between two ledges, a plateau or an island standin
   its floor is black, so no camera angle shows a bottom; the game's fog takes the rest. Nothing walks in it or on its edge, and
   the path check sends no route into it. Water stops at it.
 - **To cross one**, leave a strip of ground across it at least 6 m wide, over the middle of a tile's edge, as for a cave passage.
-- For outdoor areas only.
+- In a cave or an interior it opens only in dug floor, so it stops at the walls; the ceiling over it stays where it was.
 
 ## The band round the area
 
