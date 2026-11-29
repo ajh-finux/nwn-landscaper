@@ -181,6 +181,8 @@ The documents below, with a step-by-step handbook for builders, are also a site:
 
 `cargo build --release` builds the engine, and `cargo test --workspace --locked` runs its tests and the desktop app's.
 `scripts/check.sh` runs every check of the code and documentation standard, [STYLE.md](STYLE.md); run it before you push.
+Run `scripts/precheck.sh` before every push: in seconds (after a first build) it runs the checks first pushes most often fail
+(formatting, clippy, the `LS_*` switch list, the changelog's fragments, Vale and markdownlint on the changed files).
 
 The desktop app is `app/` (Tauri, [docs/DESIGN-desktop-app.md](docs/DESIGN-desktop-app.md)): the editor in a window of its own,
 with the engine inside it on 127.0.0.1:8766, at `/?app` so the editor knows. Only there does the engine answer
