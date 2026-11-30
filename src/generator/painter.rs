@@ -448,12 +448,24 @@ pub(super) fn score_map_name(tx: usize, ty: usize, k: usize) -> String {
 
 /// A 32-bit TGA (BGRA, rows from the bottom as [`mg_image::Rgba`] keeps them): a score map, whose channels are four scores.
 pub(super) fn tga32(img: &mg_image::Rgba) -> Vec<u8> {
+    tga(img, 4)
+}
+
+/// Score map `k` of a tile of `paints` paints as a TGA: 24-bit (BGR) when it holds three or fewer, a quarter smaller, as the
+/// shader reads no channel past the tile's paints (`lsCount`). LS_SCORE_TGA32: always 32-bit, as before.
+pub(super) fn score_tga(img: &mg_image::Rgba, paints: usize, k: usize) -> Vec<u8> {
+    let held = paints.saturating_sub(k * BLEND_PER_MAP).min(BLEND_PER_MAP);
+    tga(img, if held == BLEND_PER_MAP || std::env::var_os("LS_SCORE_TGA32").is_some() { 4 } else { 3 })
+}
+
+/// A TGA of `channels` 3 or 4 (BGR or BGRA, rows from the bottom).
+fn tga(img: &mg_image::Rgba, channels: usize) -> Vec<u8> {
     let mut out = vec![0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     out.extend((img.width as u16).to_le_bytes());
     out.extend((img.height as u16).to_le_bytes());
-    out.extend([32, 8]);
+    out.extend(if channels == 4 { [32, 8] } else { [24, 0] });
     for p in img.data.as_chunks::<4>().0 {
-        out.extend([p[2], p[1], p[0], p[3]]);
+        out.extend(&[p[2], p[1], p[0], p[3]][..channels]);
     }
     out
 }
@@ -1056,6 +1068,13 @@ mod tests {
         // Its score map, in the paints' order: grass's channel (the second) high on its west edge, dirt's the floor (absent).
         let map = &p.score_maps(1, 0, &paints, 8)[0];
         assert!(map.data[1] > 150 && map.data[0] < 60, "{:?}", &map.data[..4]);
+        // Two paints: a 24-bit TGA that reads back the same two channels.
+        if std::env::var_os("LS_SCORE_TGA32").is_none() {
+            let tga = score_tga(map, paints.len(), 0);
+            assert_eq!((tga.len(), tga[16]), (18 + 8 * 8 * 3, 24));
+            let back = mg_image::read(mg_core::ResType::TGA, &tga).unwrap().to_rgba();
+            assert!(back.data.as_chunks::<4>().0.iter().zip(map.data.as_chunks::<4>().0).all(|(a, b)| a[..2] == b[..2]));
+        }
         // An import's picture can't be blended: baked as before.
         let imported = painter(|hm, t| {
             hm.atmosphere = Some(serde_json::json!({ "ground": "blended" }));

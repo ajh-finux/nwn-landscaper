@@ -280,7 +280,7 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
                 .score_maps(tx, ty, paints, super::painter::maps_size(paints))
                 .iter()
                 .enumerate()
-                .map(|(k, img)| (super::painter::score_map_name(tx, ty, k), super::painter::tga32(img)))
+                .map(|(k, img)| (super::painter::score_map_name(tx, ty, k), super::painter::score_tga(img, paints.len(), k)))
                 .collect(),
             _ => Vec::new(),
         };

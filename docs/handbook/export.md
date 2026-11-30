@@ -52,11 +52,11 @@ looks, not what the export builds.
 **Ground where textures meet** chooses how the game draws a tile painted with more than one texture. Its note says how many
 tiles mix textures in the open area and what each way costs there.
 
-- **Blended** (the default): the game mixes the library textures as it draws, from a small map a tile (16 KB; 32 KB for a
-  tile of more than four textures). The grassland showcase's hak is 27 MB instead of 53 MB and its export five times faster,
-  the edge scenery's pictures shrink the same way, and up close the ground is as sharp as a tile of one texture. It is slower
-  to draw where textures meet: on a GTX 1050 or a laptop's Intel Iris Plus, about a tenth to a third fewer frames there.
-  Players with an older or slower graphics card feel it first.
+- **Blended** (the default): the game mixes the library textures as it draws, from a small map a tile (12 KB for two or three
+  textures, 16 KB for four, up to 32 KB for more). The grassland showcase's hak is 27 MB instead of 53 MB and its export five
+  times faster, the edge scenery's pictures shrink the same way, and up close the ground is as sharp as a tile of one texture.
+  It is slower to draw where textures meet: on a GTX 1050 or a laptop's Intel Iris Plus, about a tenth to a third fewer frames
+  there. Players with an older or slower graphics card feel it first.
 - **Baked**: the export draws each such tile into a picture of its own, 512 pixels for its 10 m. Each picture adds about
   171 KB to the area's hak, and drawing them is most of a big export's time. Up close the ground is soft: a pixel covers 2 cm.
   Choose it when frame rate matters more than the hak's size.

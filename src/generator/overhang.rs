@@ -254,7 +254,7 @@ impl Overhang {
                 let mut maps = Vec::new();
                 for (n, img) in p.score_maps_over(ox, oy, &paints, size).iter().enumerate() {
                     let map = format!("{name}{}", ['b', 'c'][n]);
-                    out.push((map.clone(), ResType::TGA, super::painter::tga32(img)));
+                    out.push((map.clone(), ResType::TGA, super::painter::score_tga(img, paints.len(), n)));
                     maps.push(map);
                 }
                 const SHADE_MAP: u32 = 32;

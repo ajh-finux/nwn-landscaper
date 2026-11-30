@@ -48,6 +48,7 @@ A switch is on when it is set to anything (`LS_TIMING=1`); one that takes a valu
 | `LS_BLEND_GROUND` | `1` or `0`: every area's ground where textures meet blended in the game's shader, or baked, whatever the area chose (its Export dialog's ground setting) | *differs* |
 | `LS_RDO` | `1` or `0`: every area's baked pictures encoded for a smaller download, or not, whatever the area chose (its Export dialog's smaller download) | *differs* |
 | `LS_BLEND_MAP` | Pixels a side of each blended tile's score map (default 64) | *differs* |
+| `LS_SCORE_TGA32` | Every score map a 32-bit TGA (the old way), not 24-bit where it holds three paints or fewer | *differs* |
 | `LS_FULL_GROUND` | Each tile's ground as the whole 0.5 m grid, not simplified where it is plain | *differs* |
 | `LS_FULL_WALKMESH` | Each tile's walkmesh as the plan made it, not simplified where it is plain | *differs* |
 | `LS_GROUND_HEIGHT` | How far the simplified ground may stray from the grid, in metres (default 0.01) | *differs* |
