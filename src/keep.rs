@@ -111,10 +111,14 @@ pub fn fingerprints(hm: &Heightmap) -> (String, Vec<String>) {
     area.update(format!("{} {} {}", hm.tiles, hm.tiles_y, hm.spacing).as_bytes());
     area.update(format!("{} {} {:?} {:?}", hm.underground, hm.interior, hm.roof, hm.shadow).as_bytes());
     // What changes how the Landscaper draws every tile (not light, fog or sky: the area's, the original tiles' as much as ours).
+    // (The ground's choice as an import's record wrote it, from the atmosphere before the Export dialog: `"blended"` or nothing.)
+    let blended =
+        crate::export_settings::Settings::of(hm.export.as_ref(), hm.atmosphere.as_ref()).ground == crate::atmosphere::Ground::Blended;
+    area.update(format!("ground={}", if blended { "\"blended\"" } else { "" }).as_bytes());
     let a = hm.atmosphere.as_ref();
-    for k in ["ground", "water"] {
-        area.update(format!("{k}={}", a.and_then(|a| a.get(k)).filter(|v| !v.is_null()).map_or_default(ToString::to_string)).as_bytes());
-    }
+    area.update(
+        format!("water={}", a.and_then(|a| a.get("water")).filter(|v| !v.is_null()).map_or_default(ToString::to_string)).as_bytes(),
+    );
     let (w, h) = (hm.tiles, hm.tiles_y);
     let mut tiles = Vec::with_capacity(w * h);
     let bits = |v: f32| if v.is_nan() { u32::MAX } else { v.to_bits() };
@@ -246,7 +250,8 @@ fn record(name: &str) -> Option<Record> {
     serde_json::from_slice(&d).ok()
 }
 
-/// The current area's kept tiles (None: an area that isn't an import, or `LS_REBUILD_ALL`), worked out once a terrain load.
+/// The current area's kept tiles (None: an area that isn't an import, or one whose export settings rebuild every tile, or
+/// `LS_REBUILD_ALL`), worked out once a terrain load.
 pub fn plan() -> Option<Arc<Plan>> {
     static CACHE: Mutex<Option<(u64, Option<Arc<Plan>>)>> = Mutex::new(None);
     let hm = crate::heightmap::current()?;
@@ -262,10 +267,7 @@ pub fn plan() -> Option<Arc<Plan>> {
 }
 
 fn compute(hm: &Heightmap) -> Option<Plan> {
-    if std::env::var_os("LS_REBUILD_ALL").is_some()
-        || std::env::var_os("LS_NO_ORIGINAL").is_some()
-        || std::env::var_os("LS_REUSE").is_some()
-    {
+    if hm.export_settings().rebuild_all || std::env::var_os("LS_NO_ORIGINAL").is_some() || std::env::var_os("LS_REUSE").is_some() {
         return None;
     }
     let name = hm
@@ -393,6 +395,25 @@ mod tests {
         // The fog doesn't.
         let fog = fingerprints(&area(&dir, |_, j| j["atmosphere"] = serde_json::json!({ "fogClip": 80 })));
         assert_eq!(before, fog);
+        // The Export dialog's blended ground is the old atmosphere's: an import's record stays good.
+        let chosen = fingerprints(&area(&dir, |_, j| j["export"] = serde_json::json!({ "ground": "blended" })));
+        assert_eq!(chosen, blended);
+        // Its other settings change no tile: the picture size only changes the tiles built anyway.
+        let other = fingerprints(&area(&dir, |_, j| j["export"] = serde_json::json!({ "picture": 1024, "edge": "none" })));
+        assert_eq!(before, other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rebuild_every_tile_in_the_export_settings_keeps_none() {
+        if std::env::var_os("LS_REBUILD_ALL").is_some() {
+            return; // (the switch rebuilds every area's tiles)
+        }
+        let dir = std::env::temp_dir().join(format!("ls-keep-all-{}", std::process::id()));
+        // (An import without its record keeps none either, but plans: it says why.)
+        assert!(compute(&area(&dir, |_, _| {})).is_some());
+        assert!(compute(&area(&dir, |_, j| j["export"] = serde_json::json!({ "tiles": "rebuild" }))).is_none());
+        assert!(compute(&area(&dir, |_, j| j["export"] = serde_json::json!({ "tiles": "keep" }))).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

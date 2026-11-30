@@ -207,6 +207,8 @@ pub struct Heightmap {
     pub shadow: Option<f32>,
     /// The editor's light and fog (see `atmosphere`), if set.
     pub atmosphere: Option<serde_json::Value>,
+    /// The area's export settings (see `export_settings`), if set.
+    pub export: Option<serde_json::Value>,
     /// Creatures, doors, triggers, waypoints, sounds... the editor placed (see `things`).
     pub things: Vec<crate::things::Thing>,
     /// The area's own settings (see `settings`), if set.
@@ -455,6 +457,7 @@ pub(crate) fn read(json_path: &Path) -> Result<Arc<Heightmap>> {
         palette,
         blend,
         atmosphere: j.get("atmosphere").filter(|a| a.is_object()).cloned(),
+        export: j.get("export").filter(|a| a.is_object()).cloned(),
         things: j["things"]
             .as_array()
             .map(|l| l.iter().map(|t| crate::things::Thing::parse(t).map_err(anyhow::Error::msg)).collect::<Result<Vec<_>>>())
@@ -803,14 +806,19 @@ fn upright_axis(u: f32, spacing: f32, step: f32, h: impl Fn(f32) -> f32) -> (f32
 }
 
 impl Heightmap {
-    /// How its tiles of several textures are drawn in the game ([`crate::atmosphere::Ground`]).
-    pub fn ground(&self) -> crate::atmosphere::Ground {
-        crate::atmosphere::Ground::of(self.atmosphere.as_ref())
+    /// Its export settings, the debugging switches applied ([`crate::export_settings`]).
+    pub fn export_settings(&self) -> crate::export_settings::Settings {
+        crate::export_settings::Settings::of(self.export.as_ref(), self.atmosphere.as_ref())
     }
 
-    /// Whether its baked pictures are encoded for a smaller download ([`crate::atmosphere::smaller_download`]).
+    /// How its tiles of several textures are drawn in the game ([`crate::atmosphere::Ground`]).
+    pub fn ground(&self) -> crate::atmosphere::Ground {
+        self.export_settings().ground
+    }
+
+    /// Whether its baked pictures are encoded for a smaller download.
     pub fn smaller_download(&self) -> bool {
-        crate::atmosphere::smaller_download(self.atmosphere.as_ref())
+        self.export_settings().smaller_download
     }
 
     /// The grids samples are read from: the halo's when there is one, else the area's.
@@ -1306,6 +1314,7 @@ mod tests {
             blend: vec![],
             palette: vec![],
             atmosphere: None,
+            export: None,
             things: vec![],
             settings: None,
             originals: None,
@@ -1402,6 +1411,7 @@ mod tests {
             blend: vec![],
             palette: vec![],
             atmosphere: None,
+            export: None,
             things: vec![],
             settings: None,
             originals: None,

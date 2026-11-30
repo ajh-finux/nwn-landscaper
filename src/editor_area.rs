@@ -302,6 +302,12 @@ pub(crate) fn request(text: &str) -> Result<Request> {
         })
         .collect();
     extra.insert("ambience", if ambience.is_empty() { raw("null") } else { raw_of(&ambience) });
+    // The export settings as saved; none when never chosen (crate::export_settings reads an older area's from its atmosphere).
+    if o["export"].is_object()
+        && let Some(e) = r.get("export")
+    {
+        extra.insert("export", e.clone());
+    }
 
     let (heights, paint, blend) = match &band {
         Some(b) => {
@@ -886,6 +892,15 @@ mod tests {
         assert!(j["things"][0].get("label").is_none() && j["things"][0].get("fields").is_none());
         assert_eq!(j["chasm"], Value::Null);
         assert_eq!(j["lights"], Value::Null);
+        assert!(j.get("export").is_none(), "no export settings chosen: none sent, as the editor sends none");
+    }
+
+    #[test]
+    fn an_areas_export_settings_go_as_saved() {
+        let e = json!({ "ground": "blended", "download": "standard", "edge": "none", "tiles": "keep", "picture": 1024 });
+        let r = request(&saved(json!({ "export": e })).to_string()).unwrap();
+        let w = 49 + 160;
+        assert_eq!(split(&r, w * w).2["export"], e);
     }
 
     #[test]

@@ -28,6 +28,7 @@ mod devtrial;
 mod dialog;
 mod editor_area;
 mod export_id;
+mod export_settings;
 mod generator;
 mod gitea;
 mod haks;

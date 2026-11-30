@@ -583,6 +583,10 @@ pub fn area(canvas: &str, header: &Header, g: &Ground, p: &Piece, crossings: &[C
     if let Some(s) = header.json["shadow"].as_f64() {
         h["shadow"] = s.into();
     }
+    // The canvas's export settings are every piece's.
+    if let Some(e) = header.json.get("export").filter(|e| e.is_object()) {
+        h["export"] = e.clone();
+    }
     Ok(Area { name: p.name.clone(), header: h, heights, materials, blend })
 }
 

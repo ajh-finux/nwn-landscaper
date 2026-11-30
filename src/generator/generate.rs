@@ -239,9 +239,9 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
             );
         }
     }
-    // The edge scenery over the halo (LS_NO_EDGE: none; a cave has none).
-    let underground = heightmap::current().is_some_and(|h| h.underground);
-    let edges = std::env::var_os("LS_NO_EDGE").is_none() && !underground;
+    // The edge scenery over the halo (none when the area's export settings say so, or LS_NO_EDGE; a cave has none).
+    let edges = heightmap::current()
+        .map_or_else(|| crate::export_settings::Settings::of(None, None).edge, |h| h.export_settings().edge && !h.underground);
     let overhang = if edges { super::overhang::Overhang::plan(dump.then_some(out_dir))? } else { None };
     lap("planned");
     // (The browser's engine works on one thread, whatever it is told.)
@@ -417,7 +417,7 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
             get(&c.cards)
         );
     }
-    // The scenery the client draws beyond the edge (LS_NO_EDGE: none): with a halo, empty (the boundary tiles draw it).
+    // The scenery the client draws beyond the edge (none when the area says so): with a halo, empty (the boundary tiles draw it).
     // (A cave has no edge scenery: its border is off, see generate's area.)
     if edges {
         for (name, text, mtrs) in edge::models(painter.as_ref(), overhang.is_some()) {

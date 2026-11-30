@@ -43,15 +43,19 @@ pub const SWITCHES: &[(&str, &str, Effect)] = {
         ("LS_NO_LONE", "leave a tile no path node layout fits without one, rather than reach its ground through crossings", X),
         ("LS_NO_SURFACES", "walkmesh surfaces as grass and non-walkable only, not the painted surfaces", X),
         // The tiles' files.
-        ("LS_BAKE", "pixels a side of each tile's baked texture (a power of two; default 512)", X),
+        (
+            "LS_BAKE",
+            "pixels a side of each tile's baked texture (a power of two), whatever the area chose (its Export dialog's ground picture size; default 512)",
+            X,
+        ),
         (
             "LS_BLEND_GROUND",
-            "`1` or `0`: every area's ground where textures meet blended in the game's shader, or baked, whatever the area chose (its `atmosphere.ground`)",
+            "`1` or `0`: every area's ground where textures meet blended in the game's shader, or baked, whatever the area chose (its Export dialog's ground setting)",
             X,
         ),
         (
             "LS_RDO",
-            "`1` or `0`: every area's baked pictures encoded for a smaller download, or not, whatever the area chose (its `atmosphere.download`)",
+            "`1` or `0`: every area's baked pictures encoded for a smaller download, or not, whatever the area chose (its Export dialog's smaller download)",
             X,
         ),
         ("LS_BLEND_MAP", "pixels a side of each blended tile's score map (default 64)", X),
@@ -63,7 +67,7 @@ pub const SWITCHES: &[(&str, &str, Effect)] = {
         ("LS_SHADOW_DEBUG", "`half` or `corner`: test patterns in the shadow maps, to see how the game lays them", X),
         ("LS_MINIMAP", "`terrain`: the minimaps from the terrain alone, not the area drawn from above with what stands on it", X),
         ("LS_REUSE", "every tile uses one of the game's models and minimaps (ttr01_o01_01): to test the tileset alone", X),
-        ("LS_NO_EDGE", "no scenery beyond the area's edge", X),
+        ("LS_NO_EDGE", "no scenery beyond the area's edge, whatever the area chose (its Export dialog's scenery past the edge)", X),
         (
             "LS_SCATTER_NODES",
             "each baked object's each mesh its own node in a tile (the old way), not one node a texture and look: to compare",
@@ -72,7 +76,7 @@ pub const SWITCHES: &[(&str, &str, Effect)] = {
         ("LS_NO_ORIGINAL", "an imported area without the original's identity, scripts and objects: to test pathing alone", X),
         (
             "LS_REBUILD_ALL",
-            "an imported area's every tile rebuilt, the ones left as they were too, not kept as the original tileset's own",
+            "an imported area's every tile rebuilt, the ones left as they were too, whatever the area chose (its Export dialog's imported tiles)",
             X,
         ),
         ("LS_ONLOAD", "the test module runs its route test from OnModuleLoad (for tracing under a debugger)", X),
