@@ -352,7 +352,7 @@ only worker; rent a GPU server only if builders wait too long.**
 | Where the worker runs | Cost | For | Against |
 |---|---|---|---|
 | **The maintainer's own GPU machine** (the GTX 1050 the director was measured on) | none | films at 30 fps already; set up | films only while it is on and its CD key is free; the maintainer's desktop does the work |
-| **A rented GPU server**, Hetzner GEX44 (RTX 4000 SFF Ada) | about €232 a month and €114 setup, excluding VAT ([Hetzner's price adjustment](https://docs.hetzner.com/general/infrastructure-and-availability/price-adjustment/)) | always on; Docker and VirtualGL as on the maintainer's machine | a fixed monthly cost for a few films a week |
+| **A rented GPU server**, Hetzner GEX44 (RTX 4000 SFF Ada) | about €232 a month and €114 setup, excluding VAT ([Hetzner's price adjustment](https://www.hetzner.com/pressroom/standardization-and-price-adjustment-of-our-server-products/)) | always on; Docker and VirtualGL as on the maintainer's machine | a fixed monthly cost for a few films a week |
 | **An on-demand GPU** (RunPod RTX A4000) | about $0.17 to $0.25 an hour, billed by the second ([RunPod](https://www.runpod.io/gpu-models/rtx-a4000)) | pennies a film | containers: the director's server runs in Docker, which a pod can't (a server without Docker is more director work); the game and haks copied in at each start |
 | **The team server itself** | none | no queue | no GPU, no game client, and a shared CD key in a public-facing container |
 
