@@ -26,7 +26,7 @@ closes the dialog without exporting. For a canvas, the dialog's choices are its 
 - **Smaller download**: the ground pictures encoded so players download less ([below](#a-smaller-download)).
 - **Scenery past the edge**: **Build it** (the default) draws the band round the area in the game
   ([Past the edge in the game](#past-the-edge-in-the-game)); **None** leaves it out. In a forest it is about a quarter of the hak
-  (75 of 287 MB was the trees within 25 m of the edge, the cards and the ground). Caves and interiors have none either way. An
+  (the trees within 25 m of the edge, the cards and the ground). Caves and interiors have none either way. An
   imported area offers **Keep the original border** (its default): past the tiles along its edge the game draws the original
   tileset's own border, its hills and trees, as in the original area, for a few KB of hak
   ([An imported area's border](#an-imported-areas-border)); **Rebuild the edge scenery** builds the band instead, so the tiles
