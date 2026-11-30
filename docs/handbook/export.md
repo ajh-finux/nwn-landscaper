@@ -38,7 +38,7 @@ closes the dialog without exporting. For a canvas, the dialog's choices are its 
 - **Ground picture size**: each baked tile's ground picture, **512 px** for its 10 m (the default), **256 px** (a quarter of the
   pictures' size in the hak, and softer) or **1024 px** (sharper up close, four times their size). Blended ground has few baked
   pictures, so it changes little there.
-- **Trees as placeables**: **Off** (the default) bakes the trees into the tiles; **On** writes them as placeables
+- **Trees as placeables**: **On** (the default) writes the trees as placeables; **Off** bakes them into the tiles
   ([below](#trees-as-placeables)).
 
 The estimates come from the open area: its tiles, the tiles that mix textures, the objects past the edge, and an import's
@@ -93,7 +93,8 @@ texture. It costs about 0.6 KB of module a tree and 4 KB of hak; no model is cop
 within 3 levels of brightness (of 255) of the baked one, where unshaded it was 6 to 19 lighter. The game reads a placeable's
 material only for one it sends from the server, so these trees are not static: they are sent to the whole area at once, and
 unlike a baked crown they aren't cut away between the camera and the player. Each tree is a few draws of its own, where a baked
-tile draws all its trees of one texture at once, so a dense forest may draw slower. It is off unless you turn it on.
+tile draws all its trees of one texture at once, so a dense forest draws slower: on a GTX 1050, the forest showcase drew about
+16% slower than baked (80 to 67 frames a second), while the vale and the grassland drew as fast. It is on unless you turn it off.
 
 ## How long it takes
 

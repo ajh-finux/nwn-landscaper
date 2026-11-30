@@ -7,11 +7,11 @@
 //! "export": { "ground": "blended", "download": "smaller", "edge": "none", "tiles": "rebuild", "picture": 1024, "trees": "placeables" }
 //! ```
 //! Each key is optional; a missing one is the default: ground blended, the usual download, the scenery past the edge built, an
-//! import's untouched tiles kept as the original tileset's own, each baked tile's ground picture 512 px a side, and trees baked.
-//! An area saved before the dialog keeps its ground and download in `atmosphere` (`"ground": "blended"`, `"download": "smaller"`),
-//! read when `export` doesn't say. A canvas's `export` applies to every piece (crate::cut). The debugging switches LS_BLEND_GROUND,
-//! LS_RDO, LS_NO_EDGE, LS_REBUILD_ALL, LS_BAKE and LS_TREE_PLACEABLES override the area's choices; the export's report says what
-//! each was.
+//! import's untouched tiles kept as the original tileset's own, each baked tile's ground picture 512 px a side, and trees as
+//! placeables. An area saved before the dialog keeps its ground and download in `atmosphere` (`"ground": "blended"`,
+//! `"download": "smaller"`), read when `export` doesn't say. A canvas's `export` applies to every piece (crate::cut). The debugging
+//! switches LS_BLEND_GROUND, LS_RDO, LS_NO_EDGE, LS_REBUILD_ALL, LS_BAKE and LS_TREE_PLACEABLES override the area's choices; the
+//! export's report says what each was.
 
 use serde_json::{Value as Json, json};
 
@@ -92,7 +92,7 @@ fn choose(export: Option<&Json>, atmosphere: Option<&Json>, env: &dyn Fn(&str) -
         None => Ground::Blended,
     };
     let smaller_download = flag("LS_RDO").unwrap_or_else(|| word(export, atmosphere, "download", true) == Some("smaller"));
-    let tree_placeables = flag("LS_TREE_PLACEABLES").unwrap_or_else(|| word(export, atmosphere, "trees", false) == Some("placeables"));
+    let tree_placeables = flag("LS_TREE_PLACEABLES").unwrap_or_else(|| word(export, atmosphere, "trees", false) != Some("baked"));
     let mut set = |name: &'static str| {
         let on = env(name).is_some();
         if on {
@@ -138,7 +138,7 @@ mod tests {
                 original_border: true,
                 rebuild_all: false,
                 picture: 512,
-                tree_placeables: false,
+                tree_placeables: true,
                 switched: vec![]
             }
         );
@@ -146,7 +146,7 @@ mod tests {
             s.report(),
             json!({
                 "ground": "blended", "download": "standard", "edge": "built", "border": "original", "tiles": "keep", "picture": 512,
-                "trees": "baked", "switches": []
+                "trees": "placeables", "switches": []
             })
         );
     }
@@ -163,6 +163,7 @@ mod tests {
         // Only the words turn them on; a size that isn't a power of two from 128 to 2048 is the default.
         let e = json!({ "ground": true, "download": 1, "edge": false, "tiles": "all", "picture": 700, "trees": true });
         assert_eq!(choose(Some(&e), None, &none), choose(None, None, &none));
+        assert!(!choose(Some(&json!({ "trees": "baked" })), None, &none).tree_placeables);
         assert_eq!(choose(Some(&json!({ "picture": 4096 })), None, &none).picture, 512);
         assert_eq!(choose(Some(&json!({ "picture": 256 })), None, &none).picture, 256);
     }
