@@ -25,6 +25,11 @@ const LIGHT_HEIGHT: f32 = 5.0;
 /// models (a bush, a boulder) stay solid.
 const FADE_HEIGHT: f32 = 4.0;
 
+/// Ground within this far across (m) of a water surface, and within [`NEAR_WATER_HEIGHT`] (m) of its level, keeps the finer
+/// simplify tolerances: the shoreline is where ground meets the water's level, and on a gentle bank a centimetre moves it.
+const NEAR_WATER: f32 = 2.0;
+const NEAR_WATER_HEIGHT: f32 = 0.5;
+
 /// The height at which a baked model whose bounding box spans heights `min_z` to `max_z` is cut into its solid part and its fading
 /// part; `None`: it stays solid.
 fn fade_cut(min_z: f32, max_z: f32) -> Option<f32> {
@@ -140,6 +145,16 @@ pub(super) fn tile_model(
             (side << 16) | surface
         };
         let normal = |v: [f32; 3]| ground_normal(v[0] + ox, v[1] + oy);
+        // Near water: a water surface within NEAR_WATER m across and the ground within NEAR_WATER_HEIGHT of its level.
+        let near_water = hm.as_ref().filter(|h| !h.water.is_empty()).map(|h| {
+            let r = (NEAR_WATER / h.spacing).ceil() as i64;
+            move |v: [f32; 3]| {
+                let p = area(v);
+                let (ci, cj) = ((p[0] / h.spacing).round() as i64, (p[1] / h.spacing).round() as i64);
+                (cj - r..=cj + r)
+                    .any(|j| (ci - r..=ci + r).any(|i| h.surface_level(i, j).is_some_and(|l| (p[2] - l).abs() <= NEAR_WATER_HEIGHT)))
+            }
+        });
         let blend = |v: [f32; 3]| ground_blend(area(v));
         let look = simplify::Look {
             cells: (TILE / RENDER_STEP).round() as usize,
@@ -147,6 +162,7 @@ pub(super) fn tile_model(
             normal: &normal,
             blend: if boxed { Some(&blend) } else { None },
             key: &key,
+            fine: near_water.as_ref().map(|f| f as &dyn Fn([f32; 3]) -> bool),
         };
         simplify::ground(&g, &ground, &look)
     };
