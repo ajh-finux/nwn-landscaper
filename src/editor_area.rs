@@ -268,12 +268,29 @@ pub(crate) fn request(text: &str) -> Result<Request> {
         if truthy(&o["water"]) { objects_of(r.get("water")).into_iter().flatten().filter_map(|b| body_of(&b)).collect() } else { vec![] };
 
     let area = Area { nx, ny, heights, materials, blend, chasm, water };
+    // The band and whether it is still its first fill (`Band.shaped`).
     let band = (!enclosed).then(|| {
         let saved = Band::from_json(&o["band"], r.get("band"), &area, palette_len);
         // (A band saved whole as the first fill left it, before the fill was eased or after, is the fill: nobody shaped it.)
         let saved = saved.filter(|b| !(b.legacy && b.same(&Band::extruded(&area), &area)));
-        saved.unwrap_or_else(|| Band::fill(&area))
+        match saved {
+            Some(b) => {
+                let filled = o["band"]["filled"] == true || (b.legacy && b.same(&Band::fill(&area), &area));
+                (b, filled)
+            }
+            None => (Band::fill(&area), true),
+        }
     });
+    // An import's band nobody shaped, with nothing standing on it, stays out (`exportsettings.js` bandSent).
+    let import = |id: &Value| id.as_str().is_some_and(|m| m.starts_with("@import:"));
+    let objects = o["objects"].as_array().map_or(&[][..], Vec::as_slice);
+    let imported = o["palette"].as_array().is_some_and(|p| p.iter().any(import)) || objects.iter().any(|x| import(&x["model"]));
+    let (w, h) = ((tiles * PER_TILE) as f64 * SPACING, (tiles_y * PER_TILE) as f64 * SPACING);
+    let on_band = objects.iter().any(|x| {
+        let (ox, oy) = (x["x"].as_f64().unwrap_or(0.0), x["y"].as_f64().unwrap_or(0.0));
+        ox < 0.0 || oy < 0.0 || ox > w || oy > h
+    });
+    let band = band.and_then(|(b, filled)| (!imported || !filled || on_band).then_some(b));
 
     let mut extra = RawMap::default();
     extra.insert("palette", palette);
@@ -329,12 +346,13 @@ pub(crate) fn request(text: &str) -> Result<Request> {
 
     // (numbers as the file writes them, as the editor's query has them)
     let number = |k: &str| r.get(k).filter(|v| exact(Some(v)).is_some()).map(|v| v.get().trim().to_string());
-    let mut query = vec![
-        ("name", name.to_string()),
-        ("tiles", tiles.to_string()),
-        ("tilesY", tiles_y.to_string()),
-        ("shadow", number("shadow").unwrap_or_else(|| "0.6".into())),
-    ];
+    let mut query = vec![("name", name.to_string()), ("tiles", tiles.to_string()), ("tilesY", tiles_y.to_string())];
+    // (An import's file sets none: `Area.fromJSON` leaves it unset, and the editor sends none.)
+    match number("shadow") {
+        Some(v) => query.push(("shadow", v)),
+        None if imported => {}
+        None => query.push(("shadow", "0.6".into())),
+    }
     if let Some(b) = &band {
         query.push(("halo", b.n.to_string()));
     }
@@ -901,6 +919,34 @@ mod tests {
         let r = request(&saved(json!({ "export": e })).to_string()).unwrap();
         let w = 49 + 160;
         assert_eq!(split(&r, w * w).2["export"], e);
+    }
+
+    #[test]
+    fn an_imports_band_goes_only_when_shaped_or_stood_on_and_its_shadow_only_when_set() {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let import = |extra: Value| {
+            let mut o = saved(json!({ "palette": ["@import:t"], "shadow": null }));
+            for (k, v) in extra.as_object().into_iter().flatten() {
+                o[k] = v.clone();
+            }
+            request(&o.to_string()).unwrap()
+        };
+        // Untouched: the area alone, as the import recorded it (keep.rs), and no shadow strength.
+        let r = import(json!({}));
+        assert_eq!(r.query, "name=t&tiles=3&tilesY=3&module=mod1");
+        assert_eq!(split(&r, 49 * 49).0.len(), 49 * 49 * 4);
+        // A band someone shaped (saved whole, flat at 0: neither fill), or something standing past the edge: the band goes.
+        let w = 49 + 160;
+        let shaped = json!({ "n": 80, "heights": b64.encode(vec![0u8; w * w * 4]), "materials": b64.encode(vec![0u8; w * w]) });
+        assert_eq!(import(json!({ "band": shaped })).query, "name=t&tiles=3&tilesY=3&halo=80&module=mod1");
+        let mut filled = shaped.clone();
+        filled["filled"] = true.into();
+        assert_eq!(import(json!({ "band": filled })).query, "name=t&tiles=3&tilesY=3&module=mod1", "still its fill");
+        let tree = json!([{ "id": 1, "model": "m", "x": -3.0, "y": 2.0, "z": 0.0 }]);
+        assert_eq!(import(json!({ "objects": tree })).query, "name=t&tiles=3&tilesY=3&halo=80&module=mod1");
+        // Not an import: the band goes untouched, and the default strength.
+        let r = request(&saved(json!({ "shadow": null })).to_string()).unwrap();
+        assert_eq!(r.query, "name=t&tiles=3&tilesY=3&shadow=0.6&halo=80&module=mod1");
     }
 
     #[test]
