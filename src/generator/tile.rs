@@ -548,6 +548,11 @@ pub(super) fn surfaced(w: &Walk, tx: usize, ty: usize, painter: Option<&Painter>
     for (f, m) in &mut out.faces {
         let c = f.map(|v| w.verts[v as usize]);
         let (x, y) = ((c[0][0] + c[1][0] + c[2][0]) / 3.0 + ox, (c[0][1] + c[1][1] + c[2][1]) / 3.0 + oy);
+        // A walkable top's walked faces take its surface, over water too (a bridge); its walls stay non-walkable, not deep water.
+        if let Some(top) = super::terrain::top_surface(x, y) {
+            *m = if *m == MAT_NONWALK { MAT_NONWALK } else { top };
+            continue;
+        }
         let wet = hm.as_ref().is_some_and(|h| h.water_at(x, y).is_some());
         *m = match (*m == MAT_NONWALK, wet) {
             (true, true) => MAT_DEEP_WATER,

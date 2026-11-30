@@ -3,7 +3,8 @@
 
 //! Placeables baked into the terrain: the editor's objects, their models' triangles copied into the tiles (clipped at tile edges, each
 //! tile its share, textures referenced by name), their walkmesh footprints made ground nothing can walk on (so the path-node planner
-//! and the simulator see them), and their triangles casting shadows (occluders.rs).
+//! and the simulator see them), and their triangles casting shadows (occluders.rs). A baked object with a walkable top gives the
+//! walkmesh its surfaces instead ([`Scene::top_at`]): where its top covers the ground, the top is walked on.
 
 use std::sync::{Arc, RwLock};
 
@@ -124,6 +125,10 @@ pub struct Scene {
     pub lowest: f32,
     /// The models that couldn't be read (sorted, each once): their objects stand with no triangles and block nothing.
     pub missing: Vec<String>,
+    /// Walkable tops' triangles (area metres) by 2 m cell, each with its surfacemat.2da row.
+    tops: std::collections::HashMap<(i32, i32), Vec<([[f32; 3]; 3], u32)>>,
+    /// Walkable tops' footprints by 2 m cell: they block only where no top covers them.
+    under: std::collections::HashMap<(i32, i32), Vec<[[f32; 2]; 3]>>,
     serial: u64,
 }
 
@@ -166,16 +171,23 @@ fn cells_between(lo: f32, hi: f32, cell: f32, size: f32) -> std::ops::RangeInclu
 /// `halo`: the area has one, so an object standing beyond its edge is the halo's ([`Placed::halo`]).
 /// An object whose model can't be read stays in the list as one with no triangles (the generator matches objects to the area's by
 /// index), and its model is named in [`Scene::missing`].
-fn build(list: &[Object], serial: u64, [aw, ah]: [f32; 2], halo: bool) -> Scene {
+fn build(list: &[Object], serial: u64, area: [f32; 2], halo: bool) -> Scene {
     let game = models::game();
+    build_with(list, serial, area, halo, &|model| game.as_ref().map_err(|e| anyhow::anyhow!("{e:#}")).and_then(|g| models::flat(g, model)))
+}
+
+/// [`build`] with models from `load`.
+fn build_with(list: &[Object], serial: u64, [aw, ah]: [f32; 2], halo: bool, load: &dyn Fn(&str) -> Result<Arc<Flat>>) -> Scene {
     let mut objects = Vec::new();
     let mut missing = std::collections::BTreeSet::new();
     let mut cells: std::collections::HashMap<(i32, i32), Vec<[[f32; 2]; 3]>> = Default::default();
+    let mut under: std::collections::HashMap<(i32, i32), Vec<[[f32; 2]; 3]>> = Default::default();
+    let mut tops: std::collections::HashMap<(i32, i32), Vec<([[f32; 3]; 3], u32)>> = Default::default();
     // (Each model's digest once: a forest places a few models thousands of times. The model is held, so its address isn't
     // another's later.)
     let mut digests: std::collections::HashMap<*const Flat, ([u8; 20], Arc<Flat>)> = Default::default();
     for o in list {
-        let flat = match game.as_ref().map_err(|e| anyhow::anyhow!("{e:#}")).and_then(|g| models::flat(g, &o.model)) {
+        let flat = match load(&o.model) {
             Ok(f) => f,
             Err(e) => {
                 if missing.insert(o.model.clone()) {
@@ -190,20 +202,50 @@ fn build(list: &[Object], serial: u64, [aw, ah]: [f32; 2], halo: bool) -> Scene 
             (p.min, p.max) = ([o.x, o.y, o.z], [o.x, o.y, o.z]);
         }
         p.halo = halo && !((0.0..=aw).contains(&o.x) && (0.0..=ah).contains(&o.y));
+        // A walkable top: only baked objects (a placeable's own walkmesh blocks), never the halo's.
+        let top = o.top.filter(|_| o.baked && !p.halo);
         // Decoration (not solid) doesn't block walking, nor does the halo's.
         for t in p.footprint.iter().filter(|_| o.solid && !p.halo) {
             let (x0, x1) = (t.iter().map(|q| q[0]).fold(f32::MAX, f32::min), t.iter().map(|q| q[0]).fold(f32::MIN, f32::max));
             let (y0, y1) = (t.iter().map(|q| q[1]).fold(f32::MAX, f32::min), t.iter().map(|q| q[1]).fold(f32::MIN, f32::max));
+            let index = if top.is_some() { &mut under } else { &mut cells };
             for cy in cells_between(y0, y1, CELL, ah) {
                 for cx in cells_between(x0, x1, CELL, aw) {
-                    cells.entry((cx, cy)).or_default().push(*t);
+                    index.entry((cx, cy)).or_default().push(*t);
+                }
+            }
+        }
+        if let Some(surface) = top {
+            // (Upright faces have no height to give.)
+            for t in p.positions.as_chunks::<3>().0.iter().copied().filter(|t| area_2d(t).abs() > 1e-6) {
+                let (x0, x1) = (t.iter().map(|q| q[0]).fold(f32::MAX, f32::min), t.iter().map(|q| q[0]).fold(f32::MIN, f32::max));
+                let (y0, y1) = (t.iter().map(|q| q[1]).fold(f32::MAX, f32::min), t.iter().map(|q| q[1]).fold(f32::MIN, f32::max));
+                for cy in cells_between(y0, y1, CELL, ah) {
+                    for cx in cells_between(x0, x1, CELL, aw) {
+                        tops.entry((cx, cy)).or_default().push((t, surface));
+                    }
                 }
             }
         }
         objects.push(p);
     }
     let occluders = crate::occluders::Occluders::build(&objects);
-    Scene { objects, cells, occluders, lowest: 0.0, missing: missing.into_iter().collect(), serial }
+    Scene { objects, cells, occluders, lowest: 0.0, missing: missing.into_iter().collect(), tops, under, serial }
+}
+
+/// Twice triangle `t`'s area seen from above (signed).
+fn area_2d(t: &[[f32; 3]; 3]) -> f32 {
+    (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1])
+}
+
+/// The height of triangle `t` straight above or below (x, y), if it covers that point seen from above.
+fn height_on(t: &[[f32; 3]; 3], x: f32, y: f32) -> Option<f32> {
+    let d = area_2d(t);
+    let w1 = ((x - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (y - t[0][1])) / d;
+    let w2 = ((t[1][0] - t[0][0]) * (y - t[0][1]) - (x - t[0][0]) * (t[1][1] - t[0][1])) / d;
+    let w0 = 1.0 - w1 - w2;
+    const E: f32 = -1e-5;
+    (w0 >= E && w1 >= E && w2 >= E).then(|| w0 * t[0][2] + w1 * t[1][2] + w2 * t[2][2])
 }
 
 fn inside(t: &[[f32; 2]; 3], x: f32, y: f32) -> bool {
@@ -213,9 +255,25 @@ fn inside(t: &[[f32; 2]; 3], x: f32, y: f32) -> bool {
 }
 
 impl Scene {
-    /// Whether an object's footprint covers (x, y).
+    /// Whether an object's footprint covers (x, y): a walkable top's only where its top doesn't.
     pub fn blocks(&self, x: f32, y: f32) -> bool {
-        self.cells.get(&((x / CELL).floor() as i32, (y / CELL).floor() as i32)).is_some_and(|ts| ts.iter().any(|t| inside(t, x, y)))
+        let cell = ((x / CELL).floor() as i32, (y / CELL).floor() as i32);
+        self.cells.get(&cell).is_some_and(|ts| ts.iter().any(|t| inside(t, x, y)))
+            || (self.under.get(&cell).is_some_and(|ts| ts.iter().any(|t| inside(t, x, y))) && self.top_at(x, y).is_none())
+    }
+
+    /// Whether any walkable top's triangle may lie within `r` metres (under 2) of (x, y).
+    pub fn near_top(&self, x: f32, y: f32, r: f32) -> bool {
+        let cells = |v: f32| [((v - r) / CELL).floor() as i32, ((v + r) / CELL).floor() as i32];
+        let ([x0, x1], [y0, y1]) = (cells(x), cells(y));
+        [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].iter().any(|c| self.tops.contains_key(c))
+    }
+
+    /// The highest walkable top over (x, y) and its surface (surfacemat.2da row). The highest surface whichever way its faces
+    /// wind (models don't agree on it): the walkmesh is one surface a point, so a top over the ground is walked on, not under.
+    pub fn top_at(&self, x: f32, y: f32) -> Option<(f32, u32)> {
+        let ts = self.tops.get(&((x / CELL).floor() as i32, (y / CELL).floor() as i32))?;
+        ts.iter().filter_map(|(t, s)| height_on(t, x, y).map(|z| (z, *s))).max_by(|a, b| a.0.total_cmp(&b.0))
     }
 
     /// The baked objects' triangles, for shadows (None: none baked).
@@ -388,6 +446,7 @@ mod tests {
             baked: true,
             appearance: None,
             id: None,
+            top: None,
         };
         let list = [o("ls_no_such_mdl", 5.0), o("ls_no_such_mdl", 15.0), o("ls_nor_this_one", 25.0)];
         let scene = build(&list, 0, [30.0, 10.0], false);
@@ -397,6 +456,39 @@ mod tests {
         assert_eq!(scene.objects[1].min, [15.0, 5.0, 0.0]);
         assert_eq!(scene.missing, ["ls_no_such_mdl", "ls_nor_this_one"]);
         assert!(!scene.blocks(5.0, 5.0));
+    }
+
+    #[test]
+    fn a_walkable_top_is_walked_where_it_covers_and_blocks_only_where_it_doesn_t() {
+        // A 2 m box 1 m high, its footprint 3 m wide (wider than its top), and a plain one beside it.
+        let quad = |z: f32, x0: f32, x1: f32| vec![[x0, -1.0, z], [x1, -1.0, z], [x1, 1.0, z], [x0, -1.0, z], [x1, 1.0, z], [x0, 1.0, z]];
+        let mut f = Flat::default();
+        f.mesh.positions =
+            [quad(1.0, -1.0, 1.0), quad(0.0, -1.0, 1.0), vec![[-1.0, -1.0, 0.0], [-1.0, -1.0, 1.0], [-1.0, 1.0, 1.0]]].concat();
+        f.mesh.footprint = vec![[[-1.5, -1.5], [1.5, -1.5], [1.5, 1.5]], [[-1.5, -1.5], [1.5, 1.5], [-1.5, 1.5]]];
+        let f = Arc::new(f);
+        let o = |x: f32, top: Option<u32>, baked: bool| Object {
+            model: "box".into(),
+            x,
+            y: 5.0,
+            z: 0.5,
+            bearing: 0.0,
+            scale: 1.0,
+            solid: true,
+            baked,
+            appearance: None,
+            id: None,
+            top,
+        };
+        let list = [o(5.0, Some(5), true), o(15.0, None, true), o(25.0, Some(5), false)];
+        let scene = build_with(&list, 0, [30.0, 10.0], false, &|_| Ok(f.clone()));
+        // The highest face, whichever way it winds; nothing off the top.
+        assert_eq!(scene.top_at(5.5, 5.5), Some((1.5, 5)));
+        assert_eq!(scene.top_at(6.2, 5.0), None);
+        assert!(!scene.blocks(5.5, 5.5) && scene.blocks(6.2, 5.0), "its footprint blocks only past its top");
+        assert!(scene.blocks(15.5, 5.5) && scene.top_at(15.5, 5.5).is_none(), "the plain one only blocks");
+        assert!(scene.blocks(25.5, 5.5) && scene.top_at(25.5, 5.5).is_none(), "a placeable's top isn't walked: its walkmesh blocks");
+        assert!(scene.near_top(6.5, 5.0, 0.5) && !scene.near_top(15.0, 5.0, 0.5));
     }
 
     #[test]

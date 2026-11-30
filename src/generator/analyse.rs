@@ -6,7 +6,7 @@
 use anyhow::Result;
 
 use super::{
-    CROSSING_LIMIT, TILE, WALKABLE_NZ, area_plan, blocked, generate, hak_name, height, in_parallel, plan_digest, sim_area_of, simulate_all,
+    CROSSING_LIMIT, TILE, WALKABLE_NZ, area_plan, generate, hak_name, height, in_parallel, plan_digest, sim_area_of, simulate_all,
     tile_crossings_for, tile_mesh, tiles_x, tiles_y, walkmesh_raw,
 };
 use crate::{heightmap, objects, oracle, seams, sim};
@@ -237,7 +237,13 @@ fn analyse(json: &std::path::Path, build: bool) -> Result<serde_json::Value> {
     let before = seams::Connectivity::with_loose(&raw, TILE, &kept);
     lap("connectivity");
     let max_slope = (1.0 - WALKABLE_NZ * WALKABLE_NZ).sqrt() / WALKABLE_NZ;
-    let reach = oracle::Reach::new(aw, ah, 0.5, max_slope, height, blocked);
+    // (Walkable tops as the walkmesh has them.)
+    let ground: Vec<(f32, bool)> = {
+        let (w, h) = ((aw / 0.5) as usize + 1, (ah / 0.5) as usize + 1);
+        in_parallel(&(0..w * h).collect::<Vec<_>>(), |i| super::terrain::walk_point((i % w) as f32 * 0.5, (i / w) as f32 * 0.5, 0.5))
+    };
+    let at = |x: f32, y: f32| ground[(y / 0.5).round() as usize * ((aw / 0.5) as usize + 1) + (x / 0.5).round() as usize];
+    let reach = oracle::Reach::new(aw, ah, 0.5, max_slope, |x, y| at(x, y).0, |x, y| at(x, y).1);
     let (mut truly, mut covered) = (0usize, 0usize);
     for j in 0..reach.h {
         for i in 0..reach.w {

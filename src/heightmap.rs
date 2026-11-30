@@ -158,6 +158,9 @@ pub struct Object {
     pub appearance: Option<u32>,
     /// The editor's number for it: its tag in object mode (`<area>_p<id>`).
     pub id: Option<u32>,
+    /// A walkable top: its surfaces go into the tile walkmesh with this surfacemat.2da row (walk sounds), so it can be walked on.
+    /// Baked objects only. None: it only blocks.
+    pub top: Option<u32>,
 }
 
 /// An area as the editor saved it: its ground, paint, water and what stands on it. The generator reads the loaded one ([`current`]).
@@ -489,6 +492,7 @@ pub(crate) fn read(json_path: &Path) -> Result<Arc<Heightmap>> {
                         baked: o["baked"].as_bool().unwrap_or(true),
                         appearance: o["appearance"].as_u64().map(|v| v as u32),
                         id: o["id"].as_u64().map(|v| v as u32),
+                        top: o["walkTop"].as_bool().unwrap_or(false).then(|| surface_row(o["walkSurface"].as_str())),
                     })
                 })
                 .collect()
@@ -702,6 +706,15 @@ pub fn chasm_of(list: &serde_json::Value, samples: usize) -> Result<Vec<bool>> {
 
 /// The last row of `lightcolor.2da` a tile's main light may take (`TILE_MAIN_LIGHT_COLOR_ORANGE`).
 pub const MAX_LIGHT: u64 = 31;
+
+/// The walk surfaces a walkable top can have (`walkSurface`), by name, and their surfacemat.2da rows.
+pub const WALK_SURFACES: [(&str, u32); 8] =
+    [("stone", 4), ("wood", 5), ("dirt", 1), ("grass", 3), ("carpet", 9), ("metal", 10), ("sand", 20), ("snow", 19)];
+
+/// The surfacemat.2da row of walk surface `name` (stone when none or unknown).
+pub fn surface_row(name: Option<&str>) -> u32 {
+    WALK_SURFACES.iter().find(|(n, _)| Some(*n) == name).map_or(4, |(_, r)| *r)
+}
 
 /// The tile lights of a header's `lights` list (a `[light1, light2]` pair for each of `tiles` tiles; null or missing: none, and
 /// none when every one is black).

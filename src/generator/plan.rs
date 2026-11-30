@@ -5,8 +5,8 @@
 //! tile edge, and the in-tile crossings too costly for it cut.
 
 use super::{
-    CLIFF_OVERRIDE, FLAT_OVERRIDE, MAT_GRASS, MAT_NONWALK, TILE, WALKABLE_NZ, blocked, flat, height, normal_z, rugged, tile_level, tiles_x,
-    tiles_y, transition,
+    CLIFF_OVERRIDE, FLAT_OVERRIDE, MAT_GRASS, MAT_NONWALK, TILE, WALKABLE_NZ, flat, normal_z, rugged, tile_level, tiles_x, tiles_y,
+    transition,
 };
 use crate::{heightmap, mincut, pathnode, rtin, seams, sim};
 
@@ -458,7 +458,18 @@ pub(super) fn walkmesh_raw(tx: usize, ty: usize) -> Walk {
     let step = TILE / (n - 1) as f32;
     let (ox, oy) = (tx as f32 * TILE, ty as f32 * TILE);
     let base = tile_level(tx, ty) as f32 * transition();
-    let h = |i: f32, j: f32| height(ox + i * step, oy + j * step);
+    // Each sample's height and whether it is blocked, three samples past the tile's edges (the opening below looks that far): the
+    // ground's, or a walkable top's where one covers it (terrain::on_top).
+    const PAD: usize = 3;
+    let m = n + 2 * PAD;
+    let ground: Vec<(f32, bool)> = (0..m * m)
+        .map(|k| {
+            let (x, y) = (ox + ((k % m) as f32 - PAD as f32) * step, oy + ((k / m) as f32 - PAD as f32) * step);
+            super::terrain::walk_point(x, y, step)
+        })
+        .collect();
+    let at = |i: f32, j: f32| ground[(j as isize + PAD as isize) as usize * m + (i as isize + PAD as isize) as usize];
+    let h = |i: f32, j: f32| at(i, j).0;
     let mut heights = Vec::with_capacity(n * n);
     let mut walkable = Vec::with_capacity(n * n);
     let max_rise = step * (1.0 - WALKABLE_NZ * WALKABLE_NZ).sqrt() / WALKABLE_NZ;
@@ -466,7 +477,7 @@ pub(super) fn walkmesh_raw(tx: usize, ty: usize) -> Walk {
     // Walkable if no neighbour (one sample away, even across the tile edge) is steeper than the slope limit.
     let raw = |fi: f32, fj: f32| -> bool {
         let z = h(fi, fj);
-        !N4.iter().any(|(di, dj)| (h(fi + di, fj + dj) - z).abs() > max_rise) && !blocked(ox + fi * step, oy + fj * step)
+        !N4.iter().any(|(di, dj)| (h(fi + di, fj + dj) - z).abs() > max_rise) && !at(fi, fj).1
     };
     // Morphological opening (erode, then dilate, by one sample): removes bridges and spurs under ~2 samples wide. A one-sample ledge
     // across a cliff is no use to a creature, and sends the engine's in-tile search exploring for millions of steps. Computed on the
