@@ -46,6 +46,7 @@ A switch is on when it is set to anything (`LS_TIMING=1`); one that takes a valu
 |---|---|---|
 | `LS_BAKE` | Pixels a side of each tile's baked texture (a power of two), whatever the area chose (its Export dialog's ground picture size; default 512) | *differs* |
 | `LS_BLEND_GROUND` | `1` or `0`: every area's ground where textures meet blended in the game's shader, or baked, whatever the area chose (its Export dialog's ground setting) | *differs* |
+| `LS_TREE_PLACEABLES` | `1` or `0`: every area's trees (objects over 4 m tall) written as static placeables, or baked, whatever the area chose (its Export dialog's trees as placeables) | *differs* |
 | `LS_RDO` | `1` or `0`: every area's baked pictures encoded for a smaller download, or not, whatever the area chose (its Export dialog's smaller download) | *differs* |
 | `LS_BLEND_MAP` | Pixels a side of each blended tile's score map (default 64) | *differs* |
 | `LS_FULL_GROUND` | Each tile's ground as the whole 0.5 m grid, not simplified where it is plain | *differs* |

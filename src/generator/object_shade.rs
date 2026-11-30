@@ -57,7 +57,7 @@ impl Materials {
         let scene = objects::scene()?;
         let game = crate::models::game().ok()?;
         let mut by_texture = BTreeMap::new();
-        for o in scene.objects.iter().filter(|o| o.baked && !o.halo) {
+        for o in scene.objects.iter().filter(|o| o.baked && !o.placeable && !o.halo) {
             for (texture, _, _, _) in &o.groups {
                 let key = texture.to_ascii_lowercase();
                 if by_texture.contains_key(&key) || !shadeable(game, texture) {

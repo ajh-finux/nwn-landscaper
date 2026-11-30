@@ -424,7 +424,7 @@ fn baked_nodes<'a>(
     shading: Option<(&object_shade::Materials, &dyn Fn(usize, [f32; 3]) -> f32)>,
 ) {
     let (x1, y1) = (x0 + TILE, y0 + TILE);
-    for (i, o) in list.filter(|(_, o)| o.baked) {
+    for (i, o) in list.filter(|(_, o)| o.baked && !o.placeable) {
         let cut = fade_cut(o.min[2], o.max[2]);
         let smooth = !o.normals.is_empty();
         for (k, (texture, first, count, hint)) in o.groups.iter().enumerate() {
@@ -830,6 +830,7 @@ mod tests {
             min: [x, y, 0.0],
             max: [x + 0.3, y + 0.3, 0.3],
             baked: true,
+            placeable: false,
             halo: false,
             what: String::new(),
             model: [0; 20],

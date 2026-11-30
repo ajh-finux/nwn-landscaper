@@ -54,6 +54,11 @@ pub const SWITCHES: &[(&str, &str, Effect)] = {
             X,
         ),
         (
+            "LS_TREE_PLACEABLES",
+            "`1` or `0`: every area's trees (objects over 4 m tall) written as static placeables, or baked, whatever the area chose (its Export dialog's trees as placeables)",
+            X,
+        ),
+        (
             "LS_RDO",
             "`1` or `0`: every area's baked pictures encoded for a smaller download, or not, whatever the area chose (its Export dialog's smaller download)",
             X,
