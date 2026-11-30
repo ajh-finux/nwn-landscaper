@@ -25,8 +25,8 @@ closes the dialog without exporting. For a canvas, the dialog's choices are its 
 - **Ground where textures meet**: Baked or Blended ([below](#ground-where-textures-meet)).
 - **Smaller download**: the ground pictures encoded so players download less ([below](#a-smaller-download)).
 - **Scenery past the edge**: **Build it** (the default) draws the band round the area in the game
-  ([Past the edge in the game](#past-the-edge-in-the-game)); **None** leaves it out. In a forest it is about a fifth of the hak
-  (72 of 329 MB was the trees within 25 m of the edge, and the cards). Caves and interiors have none either way.
+  ([Past the edge in the game](#past-the-edge-in-the-game)); **None** leaves it out. In a forest it is about a quarter of the hak
+  (75 of 287 MB was the trees within 25 m of the edge, the cards and the ground). Caves and interiors have none either way.
 - **Imported tiles** (an imported area only): **Keep untouched tiles** (the default) leaves every tile you didn't change as the
   original tileset's own ([An imported area's tiles](#an-imported-areas-tiles)); **Rebuild every tile** builds them all again,
   as the Landscaper's own. Kept, the untouched Lake Dantuc adds 2.3 MB to the hak; rebuilt, 56.8 MB.
@@ -51,7 +51,7 @@ tiles mix textures in the open area and what each way costs there.
   adds about 171 KB to the area's hak, and drawing them is most of a big export's time. Up close the ground is soft: a pixel
   covers 2 cm.
 - **Blended**: the game mixes the library textures as it draws, from a small map a tile (16 KB; 32 KB for a tile of more than
-  four textures). The grassland showcase's hak is 29 MB instead of 56 MB and its export five times faster, the edge scenery's
+  four textures). The grassland showcase's hak is 27 MB instead of 53 MB and its export five times faster, the edge scenery's
   pictures shrink the same way, and up close the ground is as sharp as a tile of one texture. It is slower to draw where
   textures meet: on a GTX 1050 or a laptop's Intel Iris Plus, about a tenth to a third fewer frames there. Players with an older
   or slower graphics card feel it first.
