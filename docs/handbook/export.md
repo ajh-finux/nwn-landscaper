@@ -144,9 +144,11 @@ Every tile is built again when you change something that changes how all of them
 [Export settings](#export-settings), the water's look, the shadows' strength, or a cave's
 settings. Light, fog and sky don't: the game draws them on the original tiles too. The rebuilt tiles have no baked shadows
 unless the area sets their strength (which rebuilds every tile), as the original tiles have none: one with them stands out as
-a darker square among them. The band round the area is drawn by the
-tiles along its edge, so giving an import a band rebuilds those. An import made before this version keeps nothing: import it
-again to keep its tiles.
+a darker square among them. The [band](terrain.md#the-band-round-the-area) round an import stays out of
+its export while it is as the import left it, so nothing is built past the edge and the tiles along the edge stay the original's.
+Sculpt or paint the band, or place something on it, and the export builds the scenery past the edge, which the tiles along the
+edge draw, so those are built again (unless **Scenery past the edge** is **None**). An import made before this version keeps
+nothing: import it again to keep its tiles.
 
 Some original tiles are always built again: one with no model, one whose path node the game has no layout for (the rural
 tileset's stream tiles, `T`), and the tiles of a group drawn by one model (a two by two tower), when any of them changes. The

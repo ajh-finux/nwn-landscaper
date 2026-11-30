@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::heightmap::Heightmap;
 
-/// keep.json's format. Another version is read as "no keep.json": every tile is rebuilt.
-pub const VERSION: u32 = 1;
+/// keep.json's format (2: objects counted in the editor's save steps). Another version is read as "no keep.json": every tile is rebuilt.
+pub const VERSION: u32 = 2;
 /// Samples a tile side (0.625 m each).
 const PER: usize = 16;
 /// Metres around a tile in which a baked object or ambience placement counts as the tile's (one standing beside it may reach in).
@@ -103,6 +103,18 @@ fn digest(h: sha1::Sha1) -> String {
     h.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Steps an object's place is saved to by the editor (`area.js` OBJECT_STEPS: a millimetre, a ten-thousandth of a degree or of
+/// its size), a particle's height by its export (`ambience.js`: a centimetre). A fingerprint counts them in these steps: an import's
+/// objects are placed to the bit, and the editor's first save of it would otherwise change every tile they stand near.
+const MM: f64 = 1000.0;
+const CM: f64 = 100.0;
+const TURN: f64 = 10000.0;
+
+/// `v` in steps of `1 / per`, rounded as JavaScript's `Math.round` does (half up).
+fn steps(v: f32, per: f64) -> i64 {
+    (f64::from(v) * per + 0.5).floor() as i64
+}
+
 /// The area's fingerprint and each tile's (rows from the south): what the export draws a tile from. Equal before and after, the
 /// tile would come out as the import found it.
 pub fn fingerprints(hm: &Heightmap) -> (String, Vec<String>) {
@@ -120,6 +132,7 @@ pub fn fingerprints(hm: &Heightmap) -> (String, Vec<String>) {
         format!("water={}", a.and_then(|a| a.get("water")).filter(|v| !v.is_null()).map_or_default(ToString::to_string)).as_bytes(),
     );
     let (w, h) = (hm.tiles, hm.tiles_y);
+    let edge = hm.halo.is_some() && hm.export_settings().edge;
     let mut tiles = Vec::with_capacity(w * h);
     let bits = |v: f32| if v.is_nan() { u32::MAX } else { v.to_bits() };
     for ty in 0..h {
@@ -146,18 +159,22 @@ pub fn fingerprints(hm: &Heightmap) -> (String, Vec<String>) {
             t.update(hm.lights.get(ty * w + tx).copied().unwrap_or([0, 0]));
             let (x0, y0) = (tx as f32 * 10.0 - NEAR, ty as f32 * 10.0 - NEAR);
             let near = |x: f32, y: f32| x >= x0 && x <= x0 + 10.0 + 2.0 * NEAR && y >= y0 && y <= y0 + 10.0 + 2.0 * NEAR;
-            for o in hm.objects.iter().filter(|o| o.baked && near(o.x, o.y)) {
-                t.update(format!("o {} {:?}", o.model, [o.x, o.y, o.z, o.bearing, o.scale].map(f32::to_bits)).as_bytes());
+            // (Which tiles are near goes by the saved place too.)
+            let saved = |v: f32| (steps(v, MM) as f64 / MM) as f32;
+            for o in hm.objects.iter().filter(|o| o.baked && near(saved(o.x), saved(o.y))) {
+                let at = [steps(o.x, MM), steps(o.y, MM), steps(o.z, MM), steps(o.bearing, TURN), steps(o.scale, TURN)];
+                t.update(format!("o {} {at:?}", o.model).as_bytes());
                 t.update([u8::from(o.solid)]);
             }
-            for p in hm.ambience.iter().filter(|p| near(p.x, p.y)) {
-                t.update(format!("a {} {:?}", p.kind, [p.x, p.y, p.z, p.scale, p.bearing].map(f32::to_bits)).as_bytes());
+            for p in hm.ambience.iter().filter(|p| near(saved(p.x), saved(p.y))) {
+                let at = [steps(p.x, MM), steps(p.y, MM), steps(p.z, CM), steps(p.scale, TURN), steps(p.bearing, TURN)];
+                t.update(format!("a {} {at:?}", p.kind).as_bytes());
             }
             for e in hm.entrances.iter().filter(|e| near(e.x, e.y) || e.width.max(e.depth) > NEAR) {
                 t.update(format!("e {e:?}").as_bytes());
             }
-            // The edge band is drawn by the boundary tiles' own models.
-            if hm.halo.is_some() && (tx == 0 || ty == 0 || tx + 1 == w || ty + 1 == h) {
+            // The edge band is drawn by the boundary tiles' own models, when the export builds it (an import records none).
+            if edge && (tx == 0 || ty == 0 || tx + 1 == w || ty + 1 == h) {
                 t.update(b"halo");
             }
             tiles.push(digest(t));
@@ -389,6 +406,12 @@ mod tests {
         // The middle tile's tree moved a little: it and the tiles within reach of it.
         let moved = fingerprints(&area(&dir, |_, j| j["objects"][0]["x"] = serde_json::json!(15.5)));
         assert_eq!(changed(&before, &moved), (0..9).collect::<Vec<_>>(), "5 m around the middle tile is all of a 3 x 3 area");
+        // Placed to the bit at import, saved by the editor to the millimetre: the same.
+        let saved = fingerprints(&area(&dir, |_, j| {
+            j["objects"][0]["x"] = serde_json::json!(15.000_3);
+            j["objects"][0]["z"] = serde_json::json!(0.999_8);
+        }));
+        assert_eq!(before, saved, "the editor's save of an untouched object changes no tile");
         // The ground style: the whole area.
         let blended = fingerprints(&area(&dir, |_, j| j["atmosphere"] = serde_json::json!({ "ground": "blended" })));
         assert_ne!(before.0, blended.0);
@@ -401,6 +424,27 @@ mod tests {
         // Its other settings change no tile: the picture size only changes the tiles built anyway.
         let other = fingerprints(&area(&dir, |_, j| j["export"] = serde_json::json!({ "picture": 1024, "edge": "none" })));
         assert_eq!(before, other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_band_past_the_edge_changes_the_edge_tiles_only_when_the_export_builds_scenery_on_it() {
+        let dir = std::env::temp_dir().join(format!("ls-keep-band-{}", std::process::id()));
+        let n = 3 * PER + 1;
+        let before = fingerprints(&area(&dir, |_, _| {}));
+        // The editor's band: a tile of samples more on each side, the area's own in its middle, a ridge along its far south.
+        let band = |h: &mut Vec<f32>, j: &mut serde_json::Value, export: serde_json::Value| {
+            let full = n + 2 * PER;
+            *h = vec![1.0; full * full];
+            h[..full].fill(4.0);
+            j["halo"] = PER.into();
+            j["export"] = export;
+        };
+        let built = fingerprints(&area(&dir, |h, j| band(h, j, serde_json::json!({}))));
+        assert_eq!(before.0, built.0);
+        assert_eq!(changed(&before, &built), [0, 1, 2, 3, 5, 6, 7, 8], "the edge tiles draw the scenery past them");
+        let none = fingerprints(&area(&dir, |h, j| band(h, j, serde_json::json!({ "edge": "none" }))));
+        assert_eq!(before, none, "with no scenery past the edge, the band draws in no tile");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
