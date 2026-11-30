@@ -38,6 +38,8 @@ closes the dialog without exporting. For a canvas, the dialog's choices are its 
 - **Ground picture size**: each baked tile's ground picture, **512 px** for its 10 m (the default), **256 px** (a quarter of the
   pictures' size in the hak, and softer) or **1024 px** (sharper up close, four times their size). Blended ground has few baked
   pictures, so it changes little there.
+- **Trees as placeables**: **Off** (the default) bakes the trees into the tiles; **On** writes them as placeables
+  ([below](#trees-as-placeables)).
 
 The estimates come from the open area: its tiles, the tiles that mix textures, the objects past the edge, and an import's
 kept tiles as the last path check counted them. They say "about", and name the area a number was measured on. Under them,
@@ -73,6 +75,22 @@ hak stays the same size, but players download less of it: on the grassland showc
 instead of 35.8 MB), on the canyon 7 % less. The export takes a sixth more processor time, and the ground is a little softer up
 close. Shadow maps are left as they are, as their pixels are stretched far enough for the change to show. It is off unless you
 turn it on; the report says when it was on.
+
+### Trees as placeables
+
+A baked tree is copied into every tile it stands over, each copy a few dozen KB of hak. **Trees as placeables** writes the area's
+trees into its area file as static placeables instead: the game draws each from its own model, so it costs about 1.8 KB of
+module and nothing in the hak. A tree here is any object standing more than 4 m tall (the height at which a baked crown starts to
+fade); bushes, ferns, weeds and rocks stay baked and merged into the tiles. Each tree stands where it did, at its bearing and
+size, still casts its shadow onto the ground and onto the baked objects round it, and still blocks walking. With blended ground,
+the vale showcase's hak goes from 53.3 to 29.1 MB, the forest's from 267.6 to 188.4 MB, the grassland's from 27.5 to 22.6 MB;
+the snowy pass's 45 pines save 0.4 MB. Trees past the edge stay baked or cards, as a placeable can't stand outside the area,
+and an object you set as a placeable in Place is written as before.
+
+The game draws a placeable tree from its own model with the game's lighting, so its trunk can look a little lighter than a baked
+one, which the export shades as the ground under it. Each tree is a few draws of its own, where a baked tile draws all its trees
+of one texture at once, so a dense forest may draw slower. They are static: the game draws them as far as it draws the tiles and
+hides them between the camera and the player as it does a baked crown. It is off unless you turn it on.
 
 ## How long it takes
 

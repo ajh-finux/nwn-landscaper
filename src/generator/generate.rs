@@ -98,7 +98,7 @@ fn tile_work(tiles: &[(usize, usize)], painter: Option<&Painter>, strength: f32)
     let mut tris = vec![0usize; nx * ny];
     if let Some(scene) = objects::scene() {
         // (Each object's triangles on the tile of its middle: most stand inside one.)
-        for o in scene.objects.iter().filter(|o| o.baked && !o.halo) {
+        for o in scene.objects.iter().filter(|o| o.baked && !o.placeable && !o.halo) {
             let at = |lo: f32, hi: f32, n: usize| ((lo + hi) / 2.0 / super::TILE).floor().clamp(0.0, (n - 1) as f32) as usize;
             tris[at(o.min[1], o.max[1], ny) * nx + at(o.min[0], o.max[0], nx)] += o.positions.len() / 3;
         }

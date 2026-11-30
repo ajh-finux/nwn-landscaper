@@ -434,6 +434,7 @@ mod tests {
             min: [0.0; 3],
             max: [0.0; 3],
             baked: true,
+            placeable: false,
             halo: false,
             what: String::new(),
             model: [0; 20],

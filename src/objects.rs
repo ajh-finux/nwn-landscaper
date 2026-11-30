@@ -31,8 +31,12 @@ pub struct Placed {
     pub min: [f32; 3],
     /// Its bounding box's high corner (area metres).
     pub max: [f32; 3],
-    /// Baked into the tiles (else an object: footprint only).
+    /// Baked: its shadows and shade are the export's (occluders.rs, object_shade.rs) and its triangles go into the tiles, unless
+    /// it is [`Placed::placeable`] (else an object: footprint only).
     pub baked: bool,
+    /// Written as a placeable, the game drawing its model: set so in the editor (not baked), or a tree under Trees as
+    /// placeables ([`is_tree`]), which keeps its baked shadows.
+    pub placeable: bool,
     /// Standing on the halo, beyond the area's edge (the neighbour's): drawn in the edge scenery and casting shadows, never in a
     /// tile or blocking.
     pub halo: bool,
@@ -107,6 +111,7 @@ fn place(o: &Object, f: &Flat, model: [u8; 20]) -> Placed {
         min,
         max,
         baked: o.baked,
+        placeable: !o.baked,
         halo: false,
         what,
         model,
@@ -144,7 +149,7 @@ pub fn scene() -> Option<Arc<Scene>> {
     if let Some(s) = SCENE.read().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().filter(|s| s.serial == hm.serial) {
         return Some(s.clone());
     }
-    let mut built = build(&hm.objects, hm.serial, area_of(&hm), hm.halo.is_some());
+    let mut built = build(&hm.objects, hm.serial, area_of(&hm), hm.halo.is_some(), hm.export_settings().tree_placeables);
     built.lowest = hm.data.iter().copied().fold(f32::MAX, f32::min);
     let built = Arc::new(built);
     *SCENE.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(built.clone());
@@ -168,16 +173,25 @@ fn cells_between(lo: f32, hi: f32, cell: f32, size: f32) -> std::ops::RangeInclu
     ((lo.max(-cell) / cell).floor() as i32)..=((hi.min(size + cell) / cell).floor() as i32)
 }
 
-/// `halo`: the area has one, so an object standing beyond its edge is the halo's ([`Placed::halo`]).
+/// `halo`: the area has one, so an object standing beyond its edge is the halo's ([`Placed::halo`]). `trees`: Trees as placeables.
 /// An object whose model can't be read stays in the list as one with no triangles (the generator matches objects to the area's by
 /// index), and its model is named in [`Scene::missing`].
-fn build(list: &[Object], serial: u64, area: [f32; 2], halo: bool) -> Scene {
+fn build(list: &[Object], serial: u64, area: [f32; 2], halo: bool, trees: bool) -> Scene {
     let game = models::game();
-    build_with(list, serial, area, halo, &|model| game.as_ref().map_err(|e| anyhow::anyhow!("{e:#}")).and_then(|g| models::flat(g, model)))
+    build_with(list, serial, area, halo, trees, &|model| {
+        game.as_ref().map_err(|e| anyhow::anyhow!("{e:#}")).and_then(|g| models::flat(g, model))
+    })
 }
 
 /// [`build`] with models from `load`.
-fn build_with(list: &[Object], serial: u64, [aw, ah]: [f32; 2], halo: bool, load: &dyn Fn(&str) -> Result<Arc<Flat>>) -> Scene {
+fn build_with(
+    list: &[Object],
+    serial: u64,
+    [aw, ah]: [f32; 2],
+    halo: bool,
+    trees: bool,
+    load: &dyn Fn(&str) -> Result<Arc<Flat>>,
+) -> Scene {
     let mut objects = Vec::new();
     let mut missing = std::collections::BTreeSet::new();
     let mut cells: std::collections::HashMap<(i32, i32), Vec<[[f32; 2]; 3]>> = Default::default();
@@ -202,6 +216,8 @@ fn build_with(list: &[Object], serial: u64, [aw, ah]: [f32; 2], halo: bool, load
             (p.min, p.max) = ([o.x, o.y, o.z], [o.x, o.y, o.z]);
         }
         p.halo = halo && !((0.0..=aw).contains(&o.x) && (0.0..=ah).contains(&o.y));
+        // (A placeable can't stand past the edge, and needs a placeables.2da row and a tag.)
+        p.placeable |= trees && o.baked && !p.halo && o.top.is_none() && o.appearance.is_some() && o.id.is_some() && is_tree(&p);
         // A walkable top: only baked objects (a placeable's own walkmesh blocks), never the halo's.
         let top = o.top.filter(|_| o.baked && !p.halo);
         // Decoration (not solid) doesn't block walking, nor does the halo's.
@@ -231,6 +247,15 @@ fn build_with(list: &[Object], serial: u64, [aw, ah]: [f32; 2], halo: bool, load
     }
     let occluders = crate::occluders::Occluders::build(&objects);
     Scene { objects, cells, occluders, lowest: 0.0, missing: missing.into_iter().collect(), tops, under, serial }
+}
+
+/// The bake fades what stands higher than this (m) over a model's base (generator/tile.rs `FADE_HEIGHT`): a tree's crown.
+pub const TREE_HEIGHT: f32 = 4.0;
+
+/// Whether placed object `p` is a tree for Trees as placeables: taller than [`TREE_HEIGHT`], so its crown is what the bake would
+/// copy into every tile under it. Bushes, ferns, weeds and rocks are lower, and stay baked and merged per texture.
+pub fn is_tree(p: &Placed) -> bool {
+    p.max[2] - p.min[2] > TREE_HEIGHT
 }
 
 /// Twice triangle `t`'s area seen from above (signed).
@@ -288,21 +313,27 @@ pub fn tag(id: u32) -> String {
 }
 
 /// The object-mode placeables, as the toolset places a blueprint: the blueprint with their appearance, not static, at their place and
-/// bearing, tagged by `tag`, scaled by a visual transform as Aurora writes one.
+/// bearing, tagged by `tag`, scaled by a visual transform as Aurora writes one. Then the trees Trees as placeables takes out of the
+/// tiles ([`Placed::placeable`]), the same way but static.
 pub fn instances(game: &mg_rules::GameData) -> Result<Vec<mg_gff::Struct>> {
     use anyhow::Context;
     use mg_gff::Value;
     let Some(hm) = crate::heightmap::current() else { return Ok(Vec::new()) };
     let placing = mg_module::instances::Placing { game, item: &|_| None };
+    let scene = scene();
+    // (The scene's objects are the heightmap's, by index.)
+    let tree = |i: usize| scene.as_ref().is_some_and(|s| s.objects.get(i).is_some_and(|p| p.baked && p.placeable));
     let mut out = Vec::new();
-    for o in hm.objects.iter().filter(|o| !o.baked) {
+    for (i, o) in hm.objects.iter().enumerate().filter(|&(i, o)| !o.baked || tree(i)) {
         let (Some(row), Some(id)) = (o.appearance, o.id) else { continue };
         let (resref, blueprint) = models::blueprint(game, row)?;
         let at = mg_module::instances::Placement { position: [o.x, o.y, o.z], rotation: o.bearing };
         let mut s = mg_module::instances::instance(&placing, mg_core::ResType::UTP, &blueprint, at, &[])
             .with_context(|| format!("placing {resref}"))?;
         s.set("Tag", Value::String(tag(id).into_bytes()));
-        s.set("Static", Value::Byte(0));
+        // A tree static: the game draws it as far as the tiles and hides it between the camera and the player as it does a baked
+        // crown; not static, the server sends it only within 45 m, so it pops in.
+        s.set("Static", Value::Byte(u8::from(tree(i))));
         if (o.scale - 1.0).abs() > 1e-3 {
             let axis = |v: f32| {
                 let mut a = mg_gff::Struct::new(0);
@@ -449,7 +480,7 @@ mod tests {
             top: None,
         };
         let list = [o("ls_no_such_mdl", 5.0), o("ls_no_such_mdl", 15.0), o("ls_nor_this_one", 25.0)];
-        let scene = build(&list, 0, [30.0, 10.0], false);
+        let scene = build(&list, 0, [30.0, 10.0], false, false);
         // (Kept in the list: the generator matches objects to the area's by index.)
         assert_eq!(scene.objects.len(), 3);
         assert!(scene.objects.iter().all(|p| p.positions.is_empty() && p.footprint.is_empty()));
@@ -481,7 +512,7 @@ mod tests {
             top,
         };
         let list = [o(5.0, Some(5), true), o(15.0, None, true), o(25.0, Some(5), false)];
-        let scene = build_with(&list, 0, [30.0, 10.0], false, &|_| Ok(f.clone()));
+        let scene = build_with(&list, 0, [30.0, 10.0], false, false, &|_| Ok(f.clone()));
         // The highest face, whichever way it winds; nothing off the top.
         assert_eq!(scene.top_at(5.5, 5.5), Some((1.5, 5)));
         assert_eq!(scene.top_at(6.2, 5.0), None);
@@ -489,6 +520,41 @@ mod tests {
         assert!(scene.blocks(15.5, 5.5) && scene.top_at(15.5, 5.5).is_none(), "the plain one only blocks");
         assert!(scene.blocks(25.5, 5.5) && scene.top_at(25.5, 5.5).is_none(), "a placeable's top isn't walked: its walkmesh blocks");
         assert!(scene.near_top(6.5, 5.0, 0.5) && !scene.near_top(15.0, 5.0, 0.5));
+    }
+
+    #[test]
+    fn trees_as_placeables_takes_only_tall_objects_inside_the_area_out_of_the_tiles() {
+        // A 6 m tree and a 2 m bush, as boxes of one triangle each.
+        let model = |h: f32| {
+            let mut f = Flat::default();
+            f.mesh.positions = vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, h]];
+            f.mesh.footprint = vec![[[-1.0, -1.0], [1.0, -1.0], [0.0, 1.0]]];
+            Arc::new(f)
+        };
+        let (tree, bush) = (model(6.0), model(2.0));
+        let o = |m: &str, x: f32, appearance: Option<u32>| Object {
+            model: m.into(),
+            x,
+            y: 5.0,
+            z: 0.0,
+            bearing: 0.0,
+            scale: 1.0,
+            solid: true,
+            baked: true,
+            appearance,
+            id: Some(1),
+            top: None,
+        };
+        let list = [o("tree", 5.0, Some(1)), o("bush", 15.0, Some(2)), o("tree", 35.0, Some(1)), o("tree", 25.0, None)];
+        let load = |m: &str| Ok(if m == "tree" { tree.clone() } else { bush.clone() });
+        let placeable =
+            |trees| build_with(&list, 0, [30.0, 10.0], true, trees, &load).objects.iter().map(|p| p.placeable).collect::<Vec<_>>();
+        assert_eq!(placeable(false), [false; 4], "off: all baked, as before");
+        // The bush stays baked, the halo's tree too (a placeable can't stand past the edge), and one with no placeables.2da row.
+        assert_eq!(placeable(true), [true, false, false, false]);
+        let scene = build_with(&list, 0, [30.0, 10.0], true, true, &load);
+        assert!(scene.objects[0].baked, "it is still baked for shadows (occluders.rs takes the baked ones)");
+        assert!(scene.blocks(5.0, 4.5), "and blocks walking");
     }
 
     #[test]
