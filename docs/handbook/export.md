@@ -26,7 +26,12 @@ closes the dialog without exporting. For a canvas, the dialog's choices are its 
 - **Smaller download**: the ground pictures encoded so players download less ([below](#a-smaller-download)).
 - **Scenery past the edge**: **Build it** (the default) draws the band round the area in the game
   ([Past the edge in the game](#past-the-edge-in-the-game)); **None** leaves it out. In a forest it is about a quarter of the hak
-  (75 of 287 MB was the trees within 25 m of the edge, the cards and the ground). Caves and interiors have none either way.
+  (75 of 287 MB was the trees within 25 m of the edge, the cards and the ground). Caves and interiors have none either way. An
+  imported area offers **Keep the original border** (its default): past the tiles along its edge the game draws the original
+  tileset's own border, its hills and trees, as in the original area, for a few KB of hak
+  ([An imported area's border](#an-imported-areas-border)); **Rebuild the edge scenery** builds the band instead, so the tiles
+  along the edge are built again to draw it (the untouched Lake Dantuc: 25.9 MB of hak against 2.0 MB); **None** shows nothing
+  past the edge but the fog colour.
 - **Imported tiles** (an imported area only): **Keep untouched tiles** (the default) leaves every tile you didn't change as the
   original tileset's own ([An imported area's tiles](#an-imported-areas-tiles)); **Rebuild every tile** builds them all again,
   as the Landscaper's own. Kept, the untouched Lake Dantuc adds 2.3 MB to the hak; rebuilt, 56.8 MB.
@@ -154,6 +159,20 @@ Some original tiles are always built again: one with no model, one whose path no
 tileset's stream tiles, `T`), and the tiles of a group drawn by one model (a two by two tower), when any of them changes. The
 module lists the original area's haks, which hold the kept tiles; the editor needs them too (its hak list, or the module's), or
 the tiles they hold are built again and the export says so.
+
+### An imported area's border
+
+The game draws a ring of models 50 m deep round an area, picked from the tileset's edge table by the tiles along the edge. With
+**Keep the original border**, an imported area's export names the original tiles' own keys for the tiles along its edge and adds
+the original tileset's edge table (from the module's haks first, then the game) to its own, so the game draws the same hills,
+trees and cliffs past the edge as it did round the original area, from the original tileset's own models: the hak gains only the
+table, about 1 KB for the rural tileset and 12 KB for Layonara's summer forest.
+
+A tile along the edge you change is built again; past it the export draws the Landscaper's scenery (the edge's ground carried
+outward), or keeps the original border when the tile's outer side, its heights, paint and water along the edge, is as the
+import found it. Shaping the band, or placing something on it, builds the band past the whole edge instead, as **Rebuild the edge
+scenery** does. An import made before this version has no record of its border: the Landscaper's scenery goes past its edge;
+import it again to keep the original's.
 
 Each entrance's door is tagged `<area>_ent<id>`. On a re-export, the door of an entrance you took out is removed and listed in
 the report; doors placed by hand stay.

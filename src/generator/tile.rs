@@ -656,17 +656,39 @@ pub(super) fn set_file(nodes: &[(char, u8)]) -> String {
         keep.as_ref().map_or("ttr01__ref01", |k| k.env_map.as_str()),
         num(transition()),
     );
-    // Ground, and the area corners' own terrains and the boundary edges' own crossers, which only key the edge scenery (see edge.rs).
-    let _ = write!(s, "[TERRAIN TYPES]\nCount={}\n\n[TERRAIN0]\nName=Ground\nStrRef=63635\n\n", 1 + edge::CORNERS.len());
-    for (k, c) in edge::CORNERS.iter().enumerate() {
-        let _ = write!(s, "[TERRAIN{}]\nName={c}\nStrRef=63635\n\n", k + 1);
-    }
-    // Each boundary edge's: north and south along x, east and west along y.
+    // Each tile's corners and edges as the area sees them: the Landscaper's own keys for the edge scenery (see edge.rs), or the
+    // original tile's, whose border the game draws past it (edge::border).
     let (w, h) = (tiles_x(), tiles_y());
-    let crossers: Vec<String> = (0..w)
-        .flat_map(|t| [edge::tile_entries(t, h - 1).0[0].clone(), edge::tile_entries(t, 0).0[2].clone()])
-        .chain((0..h).flat_map(|t| [edge::tile_entries(w - 1, t).0[1].clone(), edge::tile_entries(0, t).0[3].clone()]))
+    let keys: Vec<([String; 4], [String; 4])> = (0..h)
+        .flat_map(|ty| (0..w).map(move |tx| (tx, ty)))
+        .map(|(tx, ty)| match edge::border(tx, ty) {
+            Some(t) => area_keys(&t),
+            None => {
+                let (e, c) = edge::tile_entries(tx, ty);
+                (c.map(str::to_string), e)
+            }
+        })
         .collect();
+    // Ground, and the area corners' own terrains and the boundary edges' own crossers, which only key the edge scenery, and the
+    // original border's.
+    let mut terrains: Vec<String> = std::iter::once("Ground".to_string()).chain(edge::CORNERS.map(str::to_string)).collect();
+    let mut crossers: Vec<String> = Vec::new();
+    for (c, e) in &keys {
+        for t in c {
+            if !t.is_empty() && !terrains.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                terrains.push(t.clone());
+            }
+        }
+        for x in e {
+            if !x.is_empty() && !crossers.iter().any(|y| y.eq_ignore_ascii_case(x)) {
+                crossers.push(x.clone());
+            }
+        }
+    }
+    let _ = write!(s, "[TERRAIN TYPES]\nCount={}\n\n", terrains.len());
+    for (k, c) in terrains.iter().enumerate() {
+        let _ = write!(s, "[TERRAIN{k}]\nName={c}\nStrRef=63635\n\n");
+    }
     let _ = write!(s, "[CROSSER TYPES]\nCount={}\n\n", crossers.len());
     for (k, c) in crossers.iter().enumerate() {
         let _ = write!(s, "[CROSSER{k}]\nName={c}\nStrRef=-1\n\n");
@@ -675,9 +697,9 @@ pub(super) fn set_file(nodes: &[(char, u8)]) -> String {
     for ty in 0..tiles_y() {
         for tx in 0..tiles_x() {
             let i = ty * tiles_x() + tx;
-            let ([top, right, bottom, left], [tl, tr, bl, br]) = edge::tile_entries(tx, ty);
+            let ([tl, tr, bl, br], [top, right, bottom, left]) = &keys[i];
             if let Some(t) = keep.as_ref().and_then(|k| k.tiles.get(i)).and_then(Option::as_ref) {
-                s.push_str(&kept_entry(i, t, [tl, tr, bl, br], [&top, &right, &bottom, &left]));
+                s.push_str(&kept_entry(i, t, [tl, tr, bl, br], [top, right, bottom, left]));
                 continue;
             }
             let _ = write!(
@@ -712,6 +734,19 @@ fn kept_entry(i: usize, t: &crate::keep::Tile, corners: [&str; 4], edges: [&str;
          Doors=0\nSounds=0\nPathNode={}\nOrientation={}\nVisibilityNode={}\nVisibilityOrientation={}\nImageMap2D={}\n\n",
         t.model, f[0], f[1], f[2], f[3], f[4], f[5], f[6], t.path_node, t.path_orientation, t.visibility.0, t.visibility.1, t.minimap
     )
+}
+
+/// Original tile `t`'s corner terrains (TopLeft, TopRight, BottomLeft, BottomRight) and crossers (Top, Right, Bottom, Left) as the
+/// area sees them, turned by its `Tile_Orientation`: area corner or side c is its `.set` slot (c + o) & 3 (SET-EDGE-020), what
+/// [`turned_keys`] turns back. Empty for a tile the import didn't record them for.
+pub(super) fn area_keys(t: &crate::keep::Tile) -> ([String; 4], [String; 4]) {
+    let Some(([tl, tr, bl, br], edges)) = t.keys.clone() else { return Default::default() };
+    let o = usize::from(t.orientation % 4);
+    // Clockwise from the north-east corner and the north side.
+    let slots = [tr, br, bl, tl];
+    let corner = |c: usize| slots[(c + o) & 3].clone();
+    let side = |c: usize| edges[(c + o) & 3].clone();
+    ([corner(3), corner(0), corner(2), corner(1)], [side(0), side(1), side(2), side(3)])
 }
 
 /// The `.set` corners (TopLeft, TopRight, BottomLeft, BottomRight) and edges (Top, Right, Bottom, Left) that a tile placed with
@@ -847,6 +882,8 @@ mod tests {
             set_flags: [true, true, false, false, true, false, false],
             are: [0; 7],
             fingerprint: String::new(),
+            keys: None,
+            rim: String::new(),
         };
         let e = kept_entry(7, &t, ["a", "b", "c", "d"], ["n", "e", "s", "w"]);
         // (Turned a quarter anticlockwise: its own top faces the area's west, its top-left corner the south-west.)
@@ -885,6 +922,8 @@ mod tests {
                 set_flags: [false; 7],
                 are: [0; 7],
                 fingerprint: String::new(),
+                keys: None,
+                rim: String::new(),
             };
             let set = format!("[GENERAL]\nName=T\n\n[TILES]\nCount=1\n\n{}", kept_entry(0, &t, corners, edges));
             let tile = &mg_set::Tileset::parse(set.as_bytes(), mg_core::Codepage::default()).unwrap().tiles[0];
@@ -896,6 +935,58 @@ mod tests {
                 assert_eq!(tile.edges[s], area_edge[c], "rotation {o}, area side {c}");
             }
         }
+    }
+
+    #[test]
+    fn an_original_tiles_edge_keys_turn_into_the_area_and_back_at_every_rotation() {
+        // The original .set's slots: TopLeft, TopRight, BottomLeft, BottomRight and Top, Right, Bottom, Left.
+        let keys = (["tl", "tr", "bl", "br"].map(String::from), ["top", "right", "bottom", "left"].map(String::from));
+        for o in 0..4u8 {
+            let t = crate::keep::Tile {
+                model: "wsf10_s12_01".into(),
+                orientation: o,
+                height: 0,
+                path_node: 'A',
+                path_orientation: 0,
+                visibility: ("A".into(), 0),
+                minimap: String::new(),
+                set_flags: [false; 7],
+                are: [0; 7],
+                fingerprint: String::new(),
+                keys: Some(keys.clone()),
+                rim: String::new(),
+            };
+            let (c, e) = area_keys(&t);
+            // The client reads area corner c (NE, SE, SW, NW) and side s (N, E, S, W) from slot (c + o) & 3 (SET-EDGE-020).
+            let slots_c = ["tr", "br", "bl", "tl"];
+            let slots_e = ["top", "right", "bottom", "left"];
+            let at = |c: usize| (c + usize::from(o)) & 3;
+            assert_eq!(c, [slots_c[at(3)], slots_c[at(0)], slots_c[at(2)], slots_c[at(1)]], "rotation {o}");
+            assert_eq!(e, [slots_e[at(0)], slots_e[at(1)], slots_e[at(2)], slots_e[at(3)]], "rotation {o}");
+            // A kept tile's entry writes them back into its own slots: the game sees the original's keys.
+            let (cs, es) = (c.each_ref().map(String::as_str), e.each_ref().map(String::as_str));
+            let set = format!("[GENERAL]\nName=T\n\n[TILES]\nCount=1\n\n{}", kept_entry(0, &t, cs, es));
+            let tile = &mg_set::Tileset::parse(set.as_bytes(), mg_core::Codepage::default()).unwrap().tiles[0];
+            assert_eq!(tile.corners.clone().map(|c| c.0), keys.0, "rotation {o}");
+            assert_eq!(tile.edges, keys.1, "rotation {o}");
+        }
+        // (Turned half round, its own bottom-right corner is the area's north-west.)
+        let t = crate::keep::Tile {
+            model: String::new(),
+            orientation: 2,
+            height: 0,
+            path_node: 'A',
+            path_orientation: 0,
+            visibility: ("A".into(), 0),
+            minimap: String::new(),
+            set_flags: [false; 7],
+            are: [0; 7],
+            fingerprint: String::new(),
+            keys: Some(keys),
+            rim: String::new(),
+        };
+        assert_eq!(area_keys(&t).0[0], "br");
+        assert_eq!(area_keys(&crate::keep::Tile { keys: None, ..t }), Default::default(), "an older import's: none");
     }
 
     #[test]

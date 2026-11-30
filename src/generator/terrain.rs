@@ -251,7 +251,13 @@ pub(super) fn tile_level(tx: usize, ty: usize) -> i32 {
         }
     }
     let mean = if count > 0 { sum / count as f32 } else { all / ((n + 1) * (n + 1)) as f32 };
-    (mean / transition()).round() as i32
+    let level = (mean / transition()).round() as i32;
+    // A rebuilt boundary tile that keeps the original border stands where the original did, which the border's models meet, when
+    // that is within a step of its own ground.
+    match crate::keep::border(tx, ty) {
+        Some(t) if (mean / transition() - t.height as f32).abs() <= 1.0 => t.height,
+        _ => level,
+    }
 }
 
 #[cfg(test)]

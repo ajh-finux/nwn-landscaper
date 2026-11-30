@@ -28,6 +28,9 @@ pub struct Settings {
     pub smaller_download: bool,
     /// The scenery past the area's edge is built (a cave has none whatever this says).
     pub edge: bool,
+    /// An import shows its original tileset's own border past its kept edge tiles (`"edge": "original"`, an import's default)
+    /// rather than the Landscaper's scenery (`"build"`). It needs an import that recorded its border (crate::keep::border).
+    pub original_border: bool,
     /// An import's every tile rebuilt, the untouched ones too (crate::keep).
     pub rebuild_all: bool,
     /// Pixels a side of each baked tile's ground picture.
@@ -48,6 +51,7 @@ impl Settings {
             "ground": self.ground.name(),
             "download": if self.smaller_download { "smaller" } else { "standard" },
             "edge": if self.edge { "built" } else { "none" },
+            "border": if self.original_border { "original" } else { "rebuilt" },
             "tiles": if self.rebuild_all { "rebuild" } else { "keep" },
             "picture": self.picture,
             "switches": self.switched,
@@ -90,7 +94,9 @@ fn choose(export: Option<&Json>, atmosphere: Option<&Json>, env: &dyn Fn(&str) -
         }
         on
     };
-    let edge = !set("LS_NO_EDGE") && word(export, atmosphere, "edge", false) != Some("none");
+    let edge_word = word(export, atmosphere, "edge", false);
+    let edge = !set("LS_NO_EDGE") && edge_word != Some("none");
+    let original_border = !matches!(edge_word, Some("build" | "built"));
     let rebuild_all = set("LS_REBUILD_ALL") || word(export, atmosphere, "tiles", false) == Some("rebuild");
     let picture = match env("LS_BAKE").and_then(|v| v.parse::<u32>().ok()).filter(|v| v.is_power_of_two()) {
         Some(px) => {
@@ -103,7 +109,7 @@ fn choose(export: Option<&Json>, atmosphere: Option<&Json>, env: &dyn Fn(&str) -
             .filter(|px| px.is_power_of_two() && (128..=2048).contains(px))
             .unwrap_or(PICTURE),
     };
-    Settings { ground, smaller_download, edge, rebuild_all, picture, switched }
+    Settings { ground, smaller_download, edge, original_border, rebuild_all, picture, switched }
 }
 
 #[cfg(test)]
@@ -119,11 +125,22 @@ mod tests {
         let s = choose(None, None, &none);
         assert_eq!(
             s,
-            Settings { ground: Ground::Baked, smaller_download: false, edge: true, rebuild_all: false, picture: 512, switched: vec![] }
+            Settings {
+                ground: Ground::Baked,
+                smaller_download: false,
+                edge: true,
+                original_border: true,
+                rebuild_all: false,
+                picture: 512,
+                switched: vec![]
+            }
         );
         assert_eq!(
             s.report(),
-            json!({ "ground": "baked", "download": "standard", "edge": "built", "tiles": "keep", "picture": 512, "switches": [] })
+            json!({
+                "ground": "baked", "download": "standard", "edge": "built", "border": "original", "tiles": "keep", "picture": 512,
+                "switches": []
+            })
         );
     }
 
@@ -139,6 +156,16 @@ mod tests {
         assert_eq!(choose(Some(&e), None, &none), choose(None, None, &none));
         assert_eq!(choose(Some(&json!({ "picture": 4096 })), None, &none).picture, 512);
         assert_eq!(choose(Some(&json!({ "picture": 256 })), None, &none).picture, 256);
+    }
+
+    #[test]
+    fn an_import_keeps_its_original_border_unless_the_edge_scenery_is_rebuilt() {
+        assert!(choose(None, None, &none).original_border);
+        assert!(choose(Some(&json!({ "edge": "original" })), None, &none).original_border);
+        let s = choose(Some(&json!({ "edge": "build" })), None, &none);
+        assert!(s.edge && !s.original_border);
+        assert_eq!(s.report()["border"], "rebuilt");
+        assert!(!choose(Some(&json!({ "edge": "none" })), None, &none).edge);
     }
 
     #[test]
