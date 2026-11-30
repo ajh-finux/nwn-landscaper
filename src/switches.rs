@@ -79,6 +79,11 @@ pub const SWITCHES: &[(&str, &str, Effect)] = {
             X,
         ),
         (
+            "LS_UNSHADED_TREES",
+            "trees as placeables lit by the game alone and static (the old way), not shaded as baked trees: to compare",
+            X,
+        ),
+        (
             "LS_UNSHADED_OBJECTS",
             "baked objects drawn by the game's own shader, not shaded as the ground under them (the old way): to compare",
             X,

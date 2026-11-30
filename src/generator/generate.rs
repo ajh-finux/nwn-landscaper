@@ -408,6 +408,14 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
             owned.push((ResRef::from_str(&name)?, ResType::MTR, mtr.into_bytes()));
         }
     }
+    // Trees as placeables shaded as baked ones: their textures' materials and shader; their shade goes in the area file.
+    let trees = super::object_shade::trees(strength);
+    if let Some((_, mtrs)) = &trees {
+        owned.push((ResRef::from_str(super::object_shade::TREE_FS)?, ResType::SHD, shared::tree_shader()?.into_bytes()));
+        for (name, mtr) in mtrs {
+            owned.push((ResRef::from_str(name)?, ResType::MTR, mtr.clone().into_bytes()));
+        }
+    }
     // The halo's pictures and materials, and the tree cards' atlases (named by their model: the same in every area).
     if let Some(o) = &overhang {
         let mut halo_bytes = [0usize; 2];
@@ -720,7 +728,7 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     };
     m.set_gff(are_key, &are)?;
     // Object-mode placeables, to use and script.
-    let placeables = objects::instances(game)?;
+    let placeables = objects::instances(game, trees.as_ref().map(|t| &t.0))?;
     if !placeables.is_empty() {
         let git_key = ResKey { resref: area, restype: ResType::GIT };
         let mut git = m.gff(&git_key).context("no GIT")??;
