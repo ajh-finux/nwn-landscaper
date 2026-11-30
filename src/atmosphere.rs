@@ -47,9 +47,9 @@ pub fn apply(are: &mut Struct, a: &Json) -> Result<()> {
     Ok(())
 }
 
-/// How an area's tiles of several library textures are drawn in the game: each baked into its own picture (the default), or
-/// blended by the game's shader from the library textures and a small map a tile (a smaller hak and sharper up close, slower to
-/// draw). The area chooses in its export settings (crate::export_settings).
+/// How an area's tiles of several library textures are drawn in the game: each baked into its own picture, or blended by the
+/// game's shader from the library textures and a small map a tile (the default: a hak about half the size and sharper up close,
+/// slower to draw). The area chooses in its export settings (crate::export_settings).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ground {
     Baked,

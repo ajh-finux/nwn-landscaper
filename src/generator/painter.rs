@@ -1041,7 +1041,7 @@ mod tests {
         if std::env::var_os("LS_BLEND_GROUND").is_some() {
             return; // (the switch overrides the area's choice)
         }
-        let baked = painter(|_, _| {});
+        let baked = painter(|hm, _| hm.export = Some(serde_json::json!({ "ground": "baked" })));
         assert!(baked.baked(1, 0) && baked.blend_paints(1, 0).is_none() && baked.blend_square(2, 0).is_none());
         let p = painter(|hm, _| hm.export = Some(serde_json::json!({ "ground": "blended" })));
         let paints = p.blend_paints(1, 0).expect("a mixed tile is blended");

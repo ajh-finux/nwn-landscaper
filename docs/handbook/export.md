@@ -22,7 +22,7 @@ closes the dialog without exporting. For a canvas, the dialog's choices are its 
 
 ![The Export settings dialog on the grassland showcase](../assets/handbook/export-settings.webp)
 
-- **Ground where textures meet**: Baked or Blended ([below](#ground-where-textures-meet)).
+- **Ground where textures meet**: **Blended** (the default) or Baked ([below](#ground-where-textures-meet)).
 - **Smaller download**: the ground pictures encoded so players download less ([below](#a-smaller-download)).
 - **Scenery past the edge**: **Build it** (the default) draws the band round the area in the game
   ([Past the edge in the game](#past-the-edge-in-the-game)); **None** leaves it out. In a forest it is about a quarter of the hak
@@ -52,14 +52,14 @@ looks, not what the export builds.
 **Ground where textures meet** chooses how the game draws a tile painted with more than one texture. Its note says how many
 tiles mix textures in the open area and what each way costs there.
 
-- **Baked** (the default): the export draws each such tile into a picture of its own, 512 pixels for its 10 m. Each picture
-  adds about 171 KB to the area's hak, and drawing them is most of a big export's time. Up close the ground is soft: a pixel
-  covers 2 cm.
-- **Blended**: the game mixes the library textures as it draws, from a small map a tile (16 KB; 32 KB for a tile of more than
-  four textures). The grassland showcase's hak is 27 MB instead of 53 MB and its export five times faster, the edge scenery's
-  pictures shrink the same way, and up close the ground is as sharp as a tile of one texture. It is slower to draw where
-  textures meet: on a GTX 1050 or a laptop's Intel Iris Plus, about a tenth to a third fewer frames there. Players with an older
-  or slower graphics card feel it first.
+- **Blended** (the default): the game mixes the library textures as it draws, from a small map a tile (16 KB; 32 KB for a
+  tile of more than four textures). The grassland showcase's hak is 27 MB instead of 53 MB and its export five times faster,
+  the edge scenery's pictures shrink the same way, and up close the ground is as sharp as a tile of one texture. It is slower
+  to draw where textures meet: on a GTX 1050 or a laptop's Intel Iris Plus, about a tenth to a third fewer frames there.
+  Players with an older or slower graphics card feel it first.
+- **Baked**: the export draws each such tile into a picture of its own, 512 pixels for its 10 m. Each picture adds about
+  171 KB to the area's hak, and drawing them is most of a big export's time. Up close the ground is soft: a pixel covers 2 cm.
+  Choose it when frame rate matters more than the hak's size.
 
 Either way looks alike from the play camera. Blended, the texture a tile shows least can look a little softer than the rest on
 ground seen at a slant, a few tiles off. A tile with an imported area's ground or a decal stays baked, as does one of more

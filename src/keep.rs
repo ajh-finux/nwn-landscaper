@@ -536,9 +536,11 @@ mod tests {
             j["objects"][0]["z"] = serde_json::json!(0.999_8);
         }));
         assert_eq!(before, saved, "the editor's save of an untouched object changes no tile");
-        // The ground style: the whole area.
+        // The ground style: the whole area. An area that never chose is blended.
         let blended = fingerprints(&area(&dir, |_, j| j["atmosphere"] = serde_json::json!({ "ground": "blended" })));
-        assert_ne!(before.0, blended.0);
+        assert_eq!(before, blended);
+        let baked = fingerprints(&area(&dir, |_, j| j["export"] = serde_json::json!({ "ground": "baked" })));
+        assert_ne!(before.0, baked.0);
         // The fog doesn't.
         let fog = fingerprints(&area(&dir, |_, j| j["atmosphere"] = serde_json::json!({ "fogClip": 80 })));
         assert_eq!(before, fog);

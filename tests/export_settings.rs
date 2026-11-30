@@ -55,8 +55,8 @@ fn start(root: &Path) -> Server {
     server
 }
 
-/// Exports area `name` (3 by 3 tiles, rolling, in stripes of two textures, so every tile bakes a picture) with export settings
-/// `settings`: its report.
+/// Exports area `name` (3 by 3 tiles, rolling, in stripes of two textures, so every tile mixes textures and, baked, bakes a
+/// picture) with export settings `settings`: its report.
 fn export(s: &Server, name: &str, settings: serde_json::Value) -> serde_json::Value {
     let tiles = 3;
     let n = tiles * 16 + 1;
@@ -94,26 +94,29 @@ fn each_export_setting_changes_what_the_export_builds_and_the_report_says_so() {
     let root: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("export_settings-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let s = start(&root);
-    // The defaults: the edge's models and table, and 512 px pictures.
+    // The defaults: blended ground, the edge's models and table.
     let plain = export(&s, "esplain", serde_json::json!({}));
     assert_eq!(
         plain["export_settings"],
-        serde_json::json!({ "ground": "baked", "download": "standard", "edge": "built", "tiles": "keep", "picture": 512, "switches": [] })
+        serde_json::json!({ "ground": "blended", "download": "standard", "edge": "built", "tiles": "keep", "picture": 512, "switches": [] })
     );
     let files = hak(&root, "esplain");
     assert!(files.iter().any(|(f, _)| f == "esplain_edge.2da"), "{files:?}");
     let biggest =
         |files: &[(String, u32)]| files.iter().filter(|(f, _)| f.to_ascii_lowercase().ends_with(".dds")).map(|f| f.1).max().unwrap();
-    let at512 = biggest(&files);
+    // Baked: 512 px pictures.
+    let baked = export(&s, "es512", serde_json::json!({ "ground": "baked" }));
+    assert_eq!(baked["export_settings"]["ground"], "baked");
+    let at512 = biggest(&hak(&root, "es512"));
     // No scenery past the edge: no edge table, no edge models.
     let none = export(&s, "esnone", serde_json::json!({ "edge": "none" }));
     assert_eq!(none["export_settings"]["edge"], "none");
     let files = hak(&root, "esnone");
     assert!(!files.iter().any(|(f, _)| f.contains("_edge")), "{files:?}");
     // Pictures at 256 and 1024 px: a quarter and four times the bytes (DXT with its mipmaps).
-    let small = export(&s, "es256", serde_json::json!({ "picture": 256 }));
+    let small = export(&s, "es256", serde_json::json!({ "ground": "baked", "picture": 256 }));
     assert_eq!(small["export_settings"]["picture"], 256);
-    let big = export(&s, "es1024", serde_json::json!({ "picture": 1024 }));
+    let big = export(&s, "es1024", serde_json::json!({ "ground": "baked", "picture": 1024 }));
     assert_eq!(big["export_settings"]["picture"], 1024);
     let (at256, at1024) = (biggest(&hak(&root, "es256")), biggest(&hak(&root, "es1024")));
     assert!(at256 * 3 < at512 && at512 * 3 < at1024, "{at256} {at512} {at1024}");

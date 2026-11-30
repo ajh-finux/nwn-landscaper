@@ -6,7 +6,7 @@
 //! ```json
 //! "export": { "ground": "blended", "download": "smaller", "edge": "none", "tiles": "rebuild", "picture": 1024 }
 //! ```
-//! Each key is optional; a missing one is the default: ground baked, the usual download, the scenery past the edge built, an
+//! Each key is optional; a missing one is the default: ground blended, the usual download, the scenery past the edge built, an
 //! import's untouched tiles kept as the original tileset's own, and each baked tile's ground picture 512 px a side. An area saved
 //! before the dialog keeps its ground and download in `atmosphere` (`"ground": "blended"`, `"download": "smaller"`), read when
 //! `export` doesn't say. A canvas's `export` applies to every piece (crate::cut). The debugging switches LS_BLEND_GROUND, LS_RDO,
@@ -83,8 +83,8 @@ fn choose(export: Option<&Json>, atmosphere: Option<&Json>, env: &dyn Fn(&str) -
     let ground = match flag("LS_BLEND_GROUND") {
         Some(true) => Ground::Blended,
         Some(false) => Ground::Baked,
-        None if word(export, atmosphere, "ground", true) == Some("blended") => Ground::Blended,
-        None => Ground::Baked,
+        None if word(export, atmosphere, "ground", true) == Some("baked") => Ground::Baked,
+        None => Ground::Blended,
     };
     let smaller_download = flag("LS_RDO").unwrap_or_else(|| word(export, atmosphere, "download", true) == Some("smaller"));
     let mut set = |name: &'static str| {
@@ -121,12 +121,12 @@ mod tests {
     }
 
     #[test]
-    fn an_area_without_settings_exports_as_before() {
+    fn an_area_without_settings_blends_its_ground() {
         let s = choose(None, None, &none);
         assert_eq!(
             s,
             Settings {
-                ground: Ground::Baked,
+                ground: Ground::Blended,
                 smaller_download: false,
                 edge: true,
                 original_border: true,
@@ -138,7 +138,7 @@ mod tests {
         assert_eq!(
             s.report(),
             json!({
-                "ground": "baked", "download": "standard", "edge": "built", "border": "original", "tiles": "keep", "picture": 512,
+                "ground": "blended", "download": "standard", "edge": "built", "border": "original", "tiles": "keep", "picture": 512,
                 "switches": []
             })
         );
