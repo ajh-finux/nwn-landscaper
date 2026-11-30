@@ -64,6 +64,7 @@ pub const SWITCHES: &[(&str, &str, Effect)] = {
             X,
         ),
         ("LS_BLEND_MAP", "pixels a side of each blended tile's score map (default 64)", X),
+        ("LS_SCORE_TGA32", "every score map a 32-bit TGA (the old way), not 24-bit where it holds three paints or fewer", X),
         ("LS_FULL_GROUND", "each tile's ground as the whole 0.5 m grid, not simplified where it is plain", X),
         ("LS_FULL_WALKMESH", "each tile's walkmesh as the plan made it, not simplified where it is plain", X),
         ("LS_GROUND_HEIGHT", "how far the simplified ground may stray from the grid, in metres (default 0.01)", X),
