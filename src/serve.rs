@@ -7,18 +7,25 @@
 //! threads and the catching of a panic. The routes are in `serve/`, one file per area of the API, each reading its
 //! parameters through one parser (`serve/query.rs`).
 
+pub(crate) mod app;
 mod areas;
 mod blueprints;
 mod canvas;
+mod canvases;
 mod dialogs;
 mod export;
 mod files;
+mod haks;
 mod import;
+mod open_files;
+mod packs;
 mod previews;
 mod query;
 mod scripts;
 mod service;
+mod skies;
 mod team;
+mod underlay;
 
 use std::path::Path;
 
@@ -61,7 +68,7 @@ struct Gate {
 /// let through without it (still subject to the `Host`, `Origin` and `Sec-Fetch-Site` checks). Another site can at most
 /// show such a picture, never read it. Everything else under `/api/` (a preview's `scene.json` too) needs the header.
 fn picture_route(path: &str) -> bool {
-    ["/api/texture/", "/api/import/", "/api/import-file/", "/api/preview-icon/", "/api/original-texture"]
+    ["/api/texture/", "/api/import/", "/api/import-file/", "/api/preview-icon/", "/api/original-texture", "/api/sky-picture/"]
         .iter()
         .any(|p| path.starts_with(p))
         || path.strip_prefix("/api/preview-file/").and_then(|rest| rest.split_once('/')).is_some_and(|(_, file)| file.starts_with("tex/"))
@@ -91,7 +98,7 @@ impl Gate {
     }
 
     fn from_env(port: u16, team: bool) -> Gate {
-        Gate::new(port, team, std::env::var("LANDSCAPER_PUBLIC_HOST").ok().as_deref())
+        Gate::new(port, team, crate::config::setting("LANDSCAPER_PUBLIC_HOST").as_deref())
     }
 
     /// Whether `host` is one of the public names.
@@ -180,6 +187,8 @@ pub fn serve(bind: &str, port: u16, web: &Path, reload_on_rebuild: bool) -> Resu
     if crate::review::active() {
         crate::review::read_kept_areas();
     }
+    open_files::raise_limit();
+    open_files::log_connection_drops();
     let server = Server::http_with_limits((bind, port), CONNECTIONS, LIMITS).map_err(|e| anyhow::anyhow!("{e}"))?;
     // (`--port 0` takes a free port: the one it got is the one printed below and checked against `Host`.)
     let port = server.server_addr().to_ip().map_or(port, |a| a.port());
@@ -191,7 +200,7 @@ pub fn serve(bind: &str, port: u16, web: &Path, reload_on_rebuild: bool) -> Resu
         );
     }
     if crate::workspace::team() {
-        let secret = std::env::var("LANDSCAPER_PROXY_SECRET").is_ok_and(|s| !s.is_empty());
+        let secret = crate::config::setting("LANDSCAPER_PROXY_SECRET").is_some_and(|s| !s.is_empty());
         println!(
             "Landscaper team server on {bind}:{port} (serving {}; workspaces in {}; proxy secret {})",
             web.display(),
@@ -278,9 +287,80 @@ pub fn open_browser(url: &str) {
 
 /// Heavy jobs (a check, an export, an import) take turns: they keep the area they work on in process-wide state and are heavy on the
 /// machine. Everything else (searching, listing, loading, saving) goes on meanwhile.
+/// Checks or exports a canvas of the workspace, as `POST /api/canvas-export` does (the command line's `canvas-export`).
+pub(crate) fn canvas_export(name: &str, pieces: &[String], check: bool) -> Result<serde_json::Value> {
+    let _job = job();
+    canvases::export(name, pieces, check, &|_| {})
+}
+
+/// Exports (with `check`, checks) `saved`, an area file as the editor saves it, exactly as the editor's Export (Check paths)
+/// does: the request it would send ([`crate::editor_area::request`]), answered as `POST /api/export` answers it (the command
+/// line's `export` and `check` of an editor's file).
+pub(crate) fn export_saved(saved: &str, check: bool) -> Result<serde_json::Value> {
+    let r = crate::editor_area::request(saved)?;
+    let _job = job();
+    export::export_request(&r.query, &r.body, check)
+}
+
 fn job() -> std::sync::MutexGuard<'static, ()> {
     static JOB: std::sync::Mutex<()> = std::sync::Mutex::new(());
     JOB.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The browser build (`landscaper wasi-request [REQUEST] [ANSWER]`, docs/DESIGN-web-demo.md): answers one API request, read whole
+/// as HTTP/1.x (request line, headers, blank line, body) from the file REQUEST or standard input, and writes the answer to the file
+/// ANSWER or standard output (a file keeps it apart from what the engine prints). The page runs the engine once per request.
+#[cfg(any(feature = "web", test))]
+pub fn wasi_request(request: Option<&Path>, answer_to: Option<&Path>) -> Result<()> {
+    use std::io::{Read, Write};
+    let raw = match request {
+        Some(p) => std::fs::read(p)?,
+        None => {
+            let mut raw = Vec::new();
+            std::io::stdin().read_to_end(&mut raw)?;
+            raw
+        }
+    };
+    let answer = answer_raw(&raw, Path::new("/web"))?;
+    match answer_to {
+        Some(p) => std::fs::write(p, answer)?,
+        None => {
+            let mut out = std::io::stdout().lock();
+            out.write_all(&answer)?;
+            out.flush()?;
+        }
+    }
+    Ok(())
+}
+
+/// The answer to the HTTP/1.x request `raw`, as [`answer`] gives it, written out as HTTP/1.0 (no chunks to undo).
+#[cfg(any(feature = "web", test))]
+fn answer_raw(raw: &[u8], web: &Path) -> Result<Vec<u8>> {
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| anyhow::anyhow!("no blank line after the head"))?;
+    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+    // (tiny_http's test request takes a body that lives for ever: one request per run, so it is let go of with the process.)
+    let body: &'static [u8] = Box::leak(raw[split + 4..].to_vec().into_boxed_slice());
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next().unwrap_or("").split(' ');
+    let method: Method = first.next().unwrap_or("GET").parse().map_err(|()| anyhow::anyhow!("not an HTTP method"))?;
+    let path = first.next().unwrap_or("/").to_string();
+    let mut req = tiny_http::TestRequest::new().with_method(method).with_path(&path).with_body_bytes(body);
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            req = req.with_header(Header::from_bytes(k.trim(), v.trim()).map_err(|()| anyhow::anyhow!("a header that isn't ASCII: {k}"))?);
+        }
+    }
+    let mut req: tiny_http::Request = req.into();
+    // (On the page's own origin, which the page's Service Worker checked: the gate sees the editor's local host.)
+    let gate = Gate::new(80, false, None);
+    crate::workspace::begin_request();
+    let mut out = Vec::new();
+    let v10 = tiny_http::HTTPVersion(1, 0);
+    match answer(&mut req, web, &gate) {
+        Reply::Data(a) => a.raw_print(&mut out, v10, &[], false, None)?,
+        Reply::Stream(s) => s.raw_print(&mut out, v10, &[], false, None)?,
+    }
+    Ok(out)
 }
 
 /// What every route answers with.
@@ -354,12 +434,18 @@ fn guarded<R: Into<Reply>>(mut req: tiny_http::Request, make: impl FnOnce(&mut t
 mod body_max {
     /// An area: `/api/save`, `/api/export`, `/api/check`.
     pub const AREA: usize = 8 << 20;
+    /// A canvas save (`/api/canvas-save`): every block of a 128 by 128 tile canvas in one request, since a stroke that changes a
+    /// row two blocks share has to save both at once (64 blocks of 257 by 257 samples with a chasm mask, 0.53 MB each as
+    /// base64: 34 MB), and a header as large as an area's whole body.
+    pub const CANVAS: usize = 48 << 20;
     /// A conversation's JSON (`/api/dialog-save`).
     pub const DIALOG: usize = 4 << 20;
     /// A script's source (`/api/script-save`); the game's own `nwscript.nss` is under 0.3 MB.
     pub const SCRIPT: usize = 1 << 20;
     /// A few fields of JSON (a blueprint's fields, its gear, an item property).
     pub const FIELDS: usize = 256 << 10;
+    /// An area's underlay picture (`/api/underlay`): a battlemat or a scanned map page.
+    pub const UNDERLAY: usize = 16 << 20;
 }
 
 /// The body of `req`, up to `max` bytes, or the 413 that refuses it. A body that stops arriving or comes too slowly
@@ -508,10 +594,16 @@ struct Ask<'a> {
 
 /// The API's areas, asked in turn: each answers the requests that are its own and returns `None` for the rest. No two
 /// match the same request; anything left is a file of the editor (GET) or refused with 405.
-const ROUTES: [fn(&mut Ask<'_>) -> Option<Answer>; 9] = [
+const ROUTES: [fn(&mut Ask<'_>) -> Option<Answer>; 15] = [
     team::route,
     canvas::route,
+    app::route,
+    haks::route,
+    packs::route,
+    skies::route,
     areas::route,
+    canvases::route,
+    underlay::route,
     export::route,
     import::route,
     blueprints::route,
@@ -597,16 +689,17 @@ fn meta_policy(html: &str) -> Option<String> {
     None
 }
 /// What the editor may send while an admin views another builder's workspace (the `ls_as` cookie): reads, going back to their
-/// own workspace (`/api/view-as`), and checking paths (`/api/check`, which writes nothing). The editor's `api()` sends nothing
-/// else then; anything else is refused with 403.
+/// own workspace (`/api/view-as`), and checking paths (`/api/check` and `/api/canvas-check`, which install nothing). The
+/// editor's `api()` sends nothing else then; anything else is refused with 403.
 fn read_only_allows(method: &Method, path: &str) -> bool {
-    matches!(method, Method::Get | Method::Head) || (*method == Method::Post && matches!(path, "/api/view-as" | "/api/check"))
+    matches!(method, Method::Get | Method::Head)
+        || (*method == Method::Post && matches!(path, "/api/view-as" | "/api/check" | "/api/canvas-check"))
 }
 
 /// [`answer`] without the security headers.
 fn answer_request(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Answer {
     let url = req.url().to_string();
-    if std::env::var_os("LANDSCAPER_LOG").is_some() {
+    if crate::config::setting_os("LANDSCAPER_LOG").is_some() {
         let ua = req.headers().iter().find(|h| h.field.equiv("User-Agent")).map_or_default(|h| h.value.to_string());
         eprintln!("{} {} {} [{ua}]", req.remote_addr().map_or_default(ToString::to_string), req.method(), url);
     }
@@ -1153,9 +1246,30 @@ mod tests {
             ("name=ok&tiles=2", "3 to 32 tiles"),
             ("name=ok&tiles=3&tilesY=33", "3 to 32 tiles"),
             ("name=ok&tiles=100000000000", "3 to 32 tiles"),
+            ("name=ok&tiles=3&halo=10", "whole tiles of samples"),
+            ("name=ok&tiles=3&halo=96", "at most 5 tiles"),
+            ("name=ok&tiles=3&halo=16", "a halo of 16"),
         ] {
             let e = format!("{:#}", export_request(q, &body, true).unwrap_err());
             assert!(e.contains(why), "{q}: {e}");
+        }
+    }
+
+    #[test]
+    fn export_refuses_a_bad_blend_layer_before_writing() {
+        use base64::Engine;
+        let n = 49 * 49;
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let mut past = vec![0u8; n * 2];
+        past[2 * 9..2 * 9 + 2].copy_from_slice(&[2, 40]);
+        for (blend, why) in
+            [(b64(&[0u8; 10]), "two a sample"), ("!!".to_string(), "not base64"), (b64(&past), "past the palette's 2 textures")]
+        {
+            let mut body = vec![0u8; n * 4];
+            body.extend(vec![0u8; n]);
+            body.extend(serde_json::to_vec(&serde_json::json!({ "palette": ["a", "b"], "blend": blend })).unwrap());
+            let e = format!("{:#}", export_request("name=blendbad&tiles=3", &body, true).unwrap_err());
+            assert!(e.contains(why), "{why}: {e}");
         }
     }
 
@@ -1167,5 +1281,41 @@ mod tests {
         let palette = vec!["grassMedium".to_string(), "@import:bay1".to_string()];
         assert_eq!(imports_in(&palette, &objects), vec!["bay1", "bay2", "other"]);
         assert!(imports_in(&[], &serde_json::Value::Null).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod wasi_request_tests {
+    use super::*;
+
+    #[test]
+    fn a_request_written_out_is_answered_as_the_server_answers_it() {
+        let raw = b"GET /api/me HTTP/1.1\r\nHost: localhost\r\nX-Landscaper: 1\r\n\r\n";
+        let out = String::from_utf8(answer_raw(raw, Path::new("/nowhere")).unwrap()).unwrap();
+        assert!(out.starts_with("HTTP/1.0 200"), "{out}");
+        let (_, body) = out.split_once("\r\n\r\n").unwrap();
+        let me: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert!(me["version"].as_str().is_some_and(|v| v.starts_with(env!("CARGO_PKG_VERSION"))), "{body}");
+        // Through the gate as the server's: an API request without the editor's header is refused.
+        let out =
+            String::from_utf8(answer_raw(b"GET /api/me HTTP/1.1\r\nHost: localhost\r\n\r\n", Path::new("/nowhere")).unwrap()).unwrap();
+        assert!(out.starts_with("HTTP/1.0 403"), "{out}");
+    }
+
+    #[test]
+    fn a_request_with_a_binary_body_reaches_its_route_and_the_answer_goes_to_a_file() {
+        let dir = std::env::temp_dir().join(format!("ls-wasi-request-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A check of an area too small to be one: the route's refusal, not one of the request's framing.
+        let mut raw =
+            b"POST /api/check?name=x&tiles=1&tilesY=1 HTTP/1.1\r\nHost: localhost\r\nX-Landscaper: 1\r\nContent-Length: 4\r\n\r\n".to_vec();
+        raw.extend([0xff, 0x00, 0x80, 0x7f]);
+        std::fs::write(dir.join("req"), &raw).unwrap();
+        wasi_request(Some(&dir.join("req")), Some(&dir.join("answer"))).unwrap();
+        let out = String::from_utf8_lossy(&std::fs::read(dir.join("answer")).unwrap()).into_owned();
+        assert!(out.starts_with("HTTP/1.0 4"), "{out}");
+        assert!(out.contains("3 to 32 tiles"), "the route's own refusal: {out}");
+        assert!(answer_raw(b"GET / HTTP/1.1\r\n", Path::new("/nowhere")).is_err(), "a head that never ends");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

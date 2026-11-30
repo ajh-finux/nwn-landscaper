@@ -1,0 +1,59 @@
+/* SPDX-FileCopyrightText: Copyright (C) 2026 plenarius */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* The showcase gallery (scripts/mkdocs_hooks.py): cards in a grid, a clip or still on top, its caption below. */
+.showcase {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+    gap: 1rem;
+}
+.showcase-card {
+    margin: 0;
+    border: 1px solid var(--md-default-fg-color--lightest);
+    border-radius: 0.2rem;
+    overflow: hidden;
+}
+.showcase-card video,
+.showcase-card img,
+.showcase-empty {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    background: var(--md-default-fg-color--lightest);
+}
+.showcase-empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--md-default-fg-color--light);
+}
+.showcase-card figcaption {
+    padding: 0.6rem 0.8rem;
+    text-align: left;
+    max-width: none;
+}
+.showcase-size {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.4rem;
+    margin-top: 0.3rem;
+    font-size: 0.85em;
+    font-style: normal;
+    color: var(--md-default-fg-color--light);
+}
+.showcase-size span {
+    white-space: nowrap;
+}
+.showcase-size span:not(:last-child)::after {
+    content: "\a0·";
+}
+.showcase-actions {
+    display: flex;
+    font-style: normal;
+    flex-wrap: wrap;
+    gap: 0.4rem 1rem;
+    margin-top: 0.5rem;
+}
+.showcase-actions a[hidden] {
+    display: none;
+}

@@ -3,3 +3,8 @@ landscaper-web/
 nwn-landscaper-web/
 
 /mcp/node_modules/
+site/
+__pycache__/
+docs/assets/showcase/clips/
+bundle-extras/
+app-out/

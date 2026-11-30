@@ -68,15 +68,23 @@ pub fn add_area_of(installed: &Path, fresh: &Path, area: mg_core::ResRef, hak: &
         Some(list) => list.push(entry),
         None => info.root.set("Mod_Area_list", Value::List(vec![entry])),
     }
-    info.root.set("Mod_HakList", mg_module::attach::hak_list(&info.root, &haks(hak)));
+    info.root.set("Mod_HakList", mg_module::attach::hak_list(&info.root, &installed_haks(&info.root, hak, has_sky(&generated))));
+    crate::models::give_tlk(&mut info.root);
     m.set_info(&info)?;
     crate::atomic::write(installed, &m.to_archive_bytes()?)?;
     Ok(name)
 }
 
-/// An area's haks: its own, then the shared one.
-fn haks(hak: &str) -> [String; 2] {
-    [hak.to_string(), crate::shared::HAK.to_string()]
+/// Whether the freshly generated module `generated` lists the skies' hak: its area has a Landscaper sky.
+fn has_sky(generated: &Module) -> bool {
+    generated.haks().unwrap_or_default().iter().any(|h| h.eq_ignore_ascii_case(crate::skies::HAK))
+}
+
+/// The hak list of a module the area `hak` is installed in (its `module.ifo` root `info`): the area's and the shared hak first
+/// (and the skies' when the area has a Landscaper sky, `sky`), the module's own after them in its order, then the editor's haks
+/// it lacks: the placeables placed and baked from them (their rows, models and textures) are there in the game only with them.
+fn installed_haks(info: &Struct, hak: &str, sky: bool) -> Vec<String> {
+    crate::generator::module_haks(&crate::generator::our_haks(hak, sky), mg_module::haks_of(info), crate::models::game_haks())
 }
 
 /// The first export after an import: the installed area takes the fresh one's objects (the original's, and landscaper's), its identity
@@ -186,6 +194,10 @@ pub fn update_installed(
     changes: &Changes<'_>,
 ) -> Result<Updated> {
     let Changes { atmosphere, settings, originals, old_originals, things: things_sent } = *changes;
+    // (The engine's own tags start with the area's tag prefix: a canvas piece's is the canvas's name, not its tileset's.)
+    let prefix = crate::heightmap::current()
+        .filter(|h| h.name.eq_ignore_ascii_case(tileset) && !h.tag_prefix.is_empty())
+        .map_or_else(|| tileset.to_string(), |h| h.tag_prefix.clone());
     let mut m = Module::open(installed).with_context(|| format!("opening {}", installed.display()))?;
     let generated = Module::open(fresh).with_context(|| format!("opening {}", fresh.display()))?;
     let gen_area = *generated.areas()?.first().context("the generated module has no area")?;
@@ -198,13 +210,13 @@ pub fn update_installed(
         .and_then(|g| g.root.list("Door List").map(<[_]>::to_vec))
         .unwrap_or_default()
         .into_iter()
-        .filter(|d| d.string("Tag").is_some_and(|t| t.starts_with(format!("{tileset}_ent").as_bytes())))
+        .filter(|d| d.string("Tag").is_some_and(|t| t.starts_with(format!("{prefix}_ent").as_bytes())))
         .collect();
     // Object-mode placeables as generated (tags <area>_p<n>).
     let ours = |s: &Struct| {
         s.string("Tag").is_some_and(|t| {
             let t = String::from_utf8_lossy(t);
-            t.strip_prefix(&format!("{tileset}_p")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+            t.strip_prefix(&format!("{prefix}_p")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
         })
     };
     let our_placeables: Vec<Struct> = generated
@@ -292,7 +304,7 @@ pub fn update_installed(
             doors.retain(|o| {
                 let tag = o.string("Tag").map_or_default(|t| String::from_utf8_lossy(t).into_owned());
                 let gone = crate::generator::door_mark(o).is_some_and(|id| {
-                    tag == format!("{tileset}_ent{id}") && !entrance_doors.iter().any(|d| d.string("Tag") == o.string("Tag"))
+                    tag == format!("{prefix}_ent{id}") && !entrance_doors.iter().any(|d| d.string("Tag") == o.string("Tag"))
                 });
                 if gone {
                     out.doors_removed.push(tag);
@@ -420,6 +432,12 @@ pub fn update_installed(
                 && let Some(Ok(mut are)) = m.gff(&are_key)
             {
                 crate::settings::apply(&mut are.root, &mut git.root, sett)?;
+                // (A Landscaper sky wins over the settings' sky box, as in the export.)
+                if has_sky(&generated)
+                    && let Some(row) = gen_are.root.get("SkyBox")
+                {
+                    are.root.set("SkyBox", row.clone());
+                }
                 m.set_gff(are_key, &are)?;
             }
             m.set_gff(git_key, &git)?;
@@ -428,11 +446,18 @@ pub fn update_installed(
     }
     anyhow::ensure!(!out.areas.is_empty(), "{} has no area on the tileset {tileset}", installed.display());
 
-    // The haks, in front of any the builder added.
-    let listed = m.haks()?;
-    if !haks(hak).iter().all(|h| listed.iter().any(|l| l.eq_ignore_ascii_case(h))) {
-        let mut info = m.info()?;
-        info.root.set("Mod_HakList", mg_module::attach::hak_list(&info.root, &haks(hak)));
+    // The haks, in front of any the builder added; the editor's after the module's own.
+    let mut info = m.info()?;
+    let listed = mg_module::haks_of(&info.root);
+    let want = installed_haks(&info.root, hak, has_sky(&generated));
+    let has = |h: &String| listed.iter().any(|l| l.eq_ignore_ascii_case(h));
+    let tlk_before = info.root.get("Mod_CustomTlk").cloned();
+    crate::models::give_tlk(&mut info.root);
+    let tlk_given = info.root.get("Mod_CustomTlk") != tlk_before.as_ref();
+    if !want.iter().all(has) {
+        info.root.set("Mod_HakList", mg_module::attach::hak_list(&info.root, &want));
+    }
+    if !want.iter().all(has) || tlk_given {
         m.set_info(&info)?;
     }
     let bytes = m.to_archive_bytes()?;
@@ -458,6 +483,7 @@ mod tests {
             height: 4,
             data: vec![h; 16],
             materials: vec![],
+            blend: vec![],
             palette: vec![],
             atmosphere: None,
             things: vec![],
@@ -465,13 +491,19 @@ mod tests {
             originals: None,
             water: vec![],
             shadow: None,
+            lights: Vec::new(),
             entrances: vec![],
             objects: vec![],
+            ambience: vec![],
             underground: false,
             interior: false,
             roof: None,
             ceiling: vec![],
+            rim: vec![],
             serial: 0,
+            halo: None,
+            tag_prefix: "lsupdt".into(),
+            normals: Default::default(),
         }
     }
 
@@ -578,7 +610,7 @@ mod tests {
         assert_eq!(p2.resref("OnUsed").map(|r| r.to_string()).as_deref(), Some("tool_used"), "its toolset script stays");
         assert!(find(&git, "Placeable List", "lsupdt_p3").is_some());
         let haks = Module::open(&installed).unwrap().haks().unwrap();
-        assert!(haks.contains(&"lsupdt".to_string()) && haks.contains(&crate::shared::HAK.to_string()), "{haks:?}");
+        assert!(haks.iter().any(|h| h == "lsupdt") && haks.iter().any(|h| h == crate::shared::HAK), "{haks:?}");
 
         // Again with the editor's new light, and ground whose last version is unknown: the light goes in, nothing moves.
         let fog = serde_json::json!({ "sun": { "ambient": "#000000", "diffuse": "#000000", "fog": "#ff0000", "fogAmount": 5 },
@@ -589,6 +621,25 @@ mod tests {
         let (are, git) = area_of(&installed, "cave1");
         assert_eq!(are.integer("SunFogColor"), Some(0x0000ff), "red, as the game stores it (BGR)");
         assert_eq!(find(&git, "Placeable List", "chest").unwrap().float("Z"), Some(3.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A re-export of an area with a Landscaper sky keeps its row, though its settings name another sky box.
+    #[test]
+    fn a_landscaper_sky_wins_over_the_settings_sky_box_on_a_reexport() {
+        let dir = scratch("sky-row");
+        let (installed, fresh) = (dir.join("world.mod"), dir.join("fresh.mod"));
+        module(&installed, "lsupdt", 1, &[("SkyBox", Value::Byte(32))], &[]);
+        module(&fresh, "lsupdt", 2, &[("SkyBox", Value::Byte(32))], &[]);
+        let mut m = Module::open(&fresh).unwrap();
+        let mut info = m.info().unwrap();
+        info.root.set("Mod_HakList", mg_module::attach::hak_list(&info.root, &crate::generator::our_haks("lsupdt", true)));
+        m.set_info(&info).unwrap();
+        std::fs::write(&fresh, m.to_archive_bytes().unwrap()).unwrap();
+        let settings = serde_json::json!({ "skyBox": 1 });
+        let changes = Changes { settings: Some(&settings), ..Changes::default() };
+        update_installed(&installed, &fresh, "lsupdt", "lsupdt", None, &ground(1.0), &changes).unwrap();
+        assert_eq!(area_of(&installed, "lsupdt").0.integer("SkyBox"), Some(32));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -606,6 +657,27 @@ mod tests {
         assert_eq!(are.resref("ResRef").map(|r| r.to_string()).as_deref(), Some("lsupdt2"));
         assert!(find(&git, "WaypointList", "wp_in").is_some());
         assert_eq!(area_of(&installed, "lsupdt").0.list("Tile_List").unwrap()[0].integer("Tile_ID"), Some(1), "the module's own untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An area with a Landscaper sky brings the skies' hak into the module it joins (a dev pack's too); one without brings none.
+    #[test]
+    fn the_skies_hak_comes_with_an_area_that_has_a_landscaper_sky() {
+        let dir = scratch("sky");
+        let lists_skies = |p: &Path| Module::open(p).unwrap().haks().unwrap().iter().any(|h| h == crate::skies::HAK);
+        for sky in [false, true] {
+            let (installed, fresh) = (dir.join(format!("world{sky}.mod")), dir.join(format!("fresh{sky}.mod")));
+            module(&installed, "lsother", 1, &[], &[]);
+            module(&fresh, "lsupdt", 2, &[("SkyBox", Value::Byte(if sky { 32 } else { 1 }))], &[]);
+            let mut m = Module::open(&fresh).unwrap();
+            let mut info = m.info().unwrap();
+            let list = crate::generator::our_haks("lsupdt", sky);
+            info.root.set("Mod_HakList", mg_module::attach::hak_list(&info.root, &list));
+            m.set_info(&info).unwrap();
+            std::fs::write(&fresh, m.to_archive_bytes().unwrap()).unwrap();
+            add_area(&installed, &fresh, "lsupdt").unwrap();
+            assert_eq!(lists_skies(&installed), sky, "sky {sky}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -670,6 +742,7 @@ mod entrance_door_tests {
             height: 4,
             data: vec![0.0; 16],
             materials: vec![],
+            blend: vec![],
             palette: vec![],
             atmosphere: None,
             things: vec![],
@@ -677,13 +750,19 @@ mod entrance_door_tests {
             originals: None,
             water: vec![],
             shadow: None,
+            lights: Vec::new(),
             entrances: vec![],
             objects: vec![],
+            ambience: vec![],
             underground: false,
             interior: false,
             roof: None,
             ceiling: vec![],
+            rim: vec![],
             serial: 0,
+            halo: None,
+            tag_prefix: "lsdoor".into(),
+            normals: Default::default(),
         };
         let u = update_installed(&installed, &fresh, "lsdoor", "lsdoor", None, &ground, &Changes::default()).unwrap();
         assert_eq!(u.doors_removed, ["lsdoor_ent2"]);

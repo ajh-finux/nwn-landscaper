@@ -15,8 +15,8 @@
 use std::fmt::Write as _;
 
 use super::{
-    Grid, Painter, TILE, TRANSITION, WATER_METRES, WATER_TEXTURE, baked_name, height, heightmap, normal_z, paint, tile_level, tiles_x,
-    tiles_y, tileset_name, trimesh, trimesh_with,
+    Grid, Painter, TILE, WATER_METRES, baked_name, height, heightmap, mtr_name, normal_z, paint, shared, tile_level, tile_mtr, tiles_x,
+    tiles_y, tileset_name, transition, trimesh, trimesh_with,
 };
 
 /// A side of a tile (or of the area), by compass direction.
@@ -177,16 +177,21 @@ fn bitmap(painter: Option<&Painter>, m: u8) -> String {
     painter.map_or_else(|| "ttr01_grass02".to_string(), |p| paint::resref(&p.hm.palette[m as usize]))
 }
 
+/// How palette entry `m`'s texture repeats, as [`bitmap`] names it.
+fn repeat(painter: Option<&Painter>, m: u8) -> paint::Repeat {
+    painter.map_or(paint::Repeat::PLAIN, |p| p.repeat(m))
+}
+
 /// Faces counter-clockwise from above.
 fn upward(g: &Grid, t: [u32; 3]) -> [u32; 3] {
     if normal_z(&g.verts, t) < 0.0 { [t[0], t[2], t[1]] } else { t }
 }
 
 /// Strip cell `k` of `side`: the boundary's profile at 0.625 m steps, carried across the cell (local x, outward or inward alike).
-fn strip_model(side: Side, k: usize, painter: Option<&Painter>) -> String {
+fn strip_model(side: Side, k: usize, painter: Option<&Painter>, mtrs: &mut Vec<(String, String)>) -> String {
     let name = strip_name(side, k);
     let (tx, ty) = side.tile(k);
-    let base = tile_level(tx, ty) as f32 * TRANSITION;
+    let base = tile_level(tx, ty) as f32 * transition();
     let centre = k as f32 * TILE + TILE / 2.0;
     let steps = 16;
     let step = TILE / steps as f32;
@@ -204,6 +209,7 @@ fn strip_model(side: Side, k: usize, painter: Option<&Painter>) -> String {
     let hm = heightmap::current();
     let mut by_material: std::collections::BTreeMap<u8, Vec<[u32; 3]>> = Default::default();
     let mut water = Grid { verts: Vec::new(), tris: Vec::new() };
+    let mut chasm = Vec::new();
     for i in 0..steps {
         let (a, b) = (3 * i as u32, 3 * i as u32 + 3);
         let quad = [
@@ -214,10 +220,15 @@ fn strip_model(side: Side, k: usize, painter: Option<&Painter>) -> String {
         ];
         let mid = side.along(centre, [0.0, -TILE / 2.0 + (i as f32 + 0.5) * step, 0.0]);
         let (bx, by) = side.boundary(mid);
+        // A chasm on the boundary carries on out, black.
+        if hm.as_ref().is_some_and(|h| h.in_chasm(bx, by)) {
+            chasm.extend(quad);
+            continue;
+        }
         let m = painter.map_or(0, |p| p.nearest(bx, by));
         by_material.entry(m).or_default().extend(quad);
         // Water carried out where the boundary is under it.
-        if let Some(level) = hm.as_ref().and_then(|h| h.water_at(bx, by)) {
+        if let Some(level) = hm.as_ref().and_then(|h| h.surface_at(bx, by)) {
             let z = level - base;
             let (y0, y1) = (-TILE / 2.0 + i as f32 * step, -TILE / 2.0 + (i + 1) as f32 * step);
             let at = water.verts.len() as u32;
@@ -226,9 +237,12 @@ fn strip_model(side: Side, k: usize, painter: Option<&Painter>) -> String {
         }
     }
     let mut s = header(&name);
-    // Along the boundary as the area's tiles have it (4 m repeats); across, a whole number of repeats a cell so the five copies join.
-    let uv = |v: [f32; 3]| [side.along(centre, v) / paint::TEXTURE_METRES, v[0] / 5.0];
+    // Along the boundary as the area's tiles have it (each texture's metres a repeat); across, a whole number of repeats a cell so the five copies join.
+    // (For viewers without the game's shaders: the game draws a library texture from three sides at the world position, so it runs
+    // on from the area's ground into every copy.)
     for (n, (m, faces)) in by_material.iter().enumerate() {
+        let repeat = repeat(painter, *m);
+        let uv = |v: [f32; 3]| [side.along(centre, v) / repeat.metres, v[0] / 5.0];
         if painter.is_some_and(|p| p.imported(*m)) {
             // An import's picture: the border tile's outer 5 m, mirrored out from the boundary and back (each cell's two ends are the
             // boundary, so the copies join).
@@ -243,35 +257,43 @@ fn strip_model(side: Side, k: usize, painter: Option<&Painter>) -> String {
                     Side::South => (bx, d),
                     Side::North => (bx, size_y - d),
                 };
-                [((x - ox) / TILE).clamp(0.002, 0.998), ((y - oy) / TILE).clamp(0.002, 0.998)]
+                super::painter::picture_uv([((x - ox) / TILE).clamp(0.002, 0.998), ((y - oy) / TILE).clamp(0.002, 0.998)])
             };
             trimesh(&mut s, &format!("{name}_g{n}"), &name, &baked_name(tx, ty), &g, faces, square);
         } else {
-            trimesh(&mut s, &format!("{name}_g{n}"), &name, &bitmap(painter, *m), &g, faces, uv);
+            let props = triplanar(&name, &bitmap(painter, *m), repeat, mtrs);
+            trimesh_with(&mut s, &format!("{name}_g{n}"), &name, &bitmap(painter, *m), &props, &g, faces, uv);
         }
+    }
+    if !chasm.is_empty() {
+        trimesh(&mut s, &format!("{name}_ch"), &name, shared::BLACK, &g, &chasm, |v| [v[0], v[1]]);
     }
     if !water.tris.is_empty() {
         let wuv = |v: [f32; 3]| [side.along(centre, v) / WATER_METRES, v[0] / 5.0];
-        trimesh_with(&mut s, &format!("{name}_wat"), &name, WATER_TEXTURE, "  transparencyhint 1\n", &water, &water.tris, wuv);
+        let (wtex, wprops) = super::water_mesh();
+        trimesh_with(&mut s, &format!("{name}_wat"), &name, &wtex, &wprops, &water, &water.tris, wuv);
     }
     footer(&mut s, &name);
     s
 }
 
 /// Corner block `k` (south-west, north-west, south-east, north-east): flat ground at the area corner's height, with its water.
-fn corner_model(k: usize, painter: Option<&Painter>) -> String {
+fn corner_model(k: usize, painter: Option<&Painter>, mtrs: &mut Vec<(String, String)>) -> String {
     let name = corner_name(k);
     let (lx, ly) = (tiles_x() - 1, tiles_y() - 1);
     let (sx, sy) = (tiles_x() as f32 * TILE, tiles_y() as f32 * TILE);
     let ((tx, ty), (x, y)) = [((0, 0), (0.0, 0.0)), ((0, ly), (0.0, sy)), ((lx, 0), (sx, 0.0)), ((lx, ly), (sx, sy))][k];
-    let base = tile_level(tx, ty) as f32 * TRANSITION;
+    let base = tile_level(tx, ty) as f32 * transition();
     let z = height(x, y) - base;
     let h = TILE / 2.0;
     let quad = |z: f32| Grid { verts: vec![[-h, -h, z], [h, -h, z], [h, h, z], [-h, h, z]], tris: vec![[0, 1, 2], [0, 2, 3]] };
     let mut s = header(&name);
     let g = quad(z);
     let m = painter.map_or(0, |p| p.nearest(x, y));
-    if painter.is_some_and(|p| p.imported(m)) {
+    if heightmap::current().is_some_and(|h| h.in_chasm(x, y)) {
+        // A chasm at the corner: black.
+        trimesh(&mut s, &format!("{name}_g"), &name, shared::BLACK, &g, &g.tris, |v| [v[0] / 5.0, v[1] / 5.0]);
+    } else if painter.is_some_and(|p| p.imported(m)) {
         // The corner tile's outer 5 m square, mirrored both ways (a 3 x 3 grid, so it can fold at the middle).
         let mut g3 = Grid { verts: Vec::new(), tris: Vec::new() };
         for j in 0..3 {
@@ -294,28 +316,46 @@ fn corner_model(k: usize, painter: Option<&Painter>) -> String {
         };
         trimesh(&mut s, &format!("{name}_g"), &name, &baked_name(tx, ty), &g3, &g3.tris, uv);
     } else {
-        trimesh(&mut s, &format!("{name}_g"), &name, &bitmap(painter, m), &g, &g.tris, |v| [v[0] / 5.0, v[1] / 5.0]);
+        let props = triplanar(&name, &bitmap(painter, m), repeat(painter, m), mtrs);
+        trimesh_with(&mut s, &format!("{name}_g"), &name, &bitmap(painter, m), &props, &g, &g.tris, |v| [v[0] / 5.0, v[1] / 5.0]);
     }
-    if let Some(level) = heightmap::current().and_then(|hm| hm.water_at(x, y)) {
+    if let Some(level) = heightmap::current().and_then(|hm| hm.surface_at(x, y)) {
         let w = quad(level - base);
-        trimesh_with(&mut s, &format!("{name}_wat"), &name, WATER_TEXTURE, "  transparencyhint 1\n", &w, &w.tris, |v| {
-            [v[0] / 5.0, v[1] / 5.0]
-        });
+        let (wtex, wprops) = super::water_mesh();
+        trimesh_with(&mut s, &format!("{name}_wat"), &name, &wtex, &wprops, &w, &w.tris, |v| [v[0] / 5.0, v[1] / 5.0]);
     }
     footer(&mut s, &name);
     s
 }
 
-/// Every edge model: (resref, ASCII model).
-pub fn models(painter: Option<&Painter>) -> Vec<(String, String)> {
+/// A material drawing library texture `bitmap` (repeating so) from three sides by the slope ([`crate::triplanar`]), as the area's
+/// tiles draw it, for model `model`; its `materialname` line.
+fn triplanar(model: &str, bitmap: &str, repeat: paint::Repeat, mtrs: &mut Vec<(String, String)>) -> String {
+    let mat = mtr_name(model, mtrs.len());
+    mtrs.push((mat.clone(), tile_mtr(bitmap, None, Some(repeat))));
+    format!("  materialname {mat}\n")
+}
+
+/// Every edge model: (resref, ASCII model, its materials as (resref, MTR)). `empty`: each without geometry, for an area whose
+/// boundary tiles reach out over its halo (overhang.rs): the client repeats an edge model 5 deep, under that real ground.
+pub fn models(painter: Option<&Painter>, empty: bool) -> Vec<(String, String, Vec<(String, String)>)> {
+    let blank = |name: &str| {
+        let mut s = header(name);
+        footer(&mut s, name);
+        s
+    };
     let mut out = Vec::new();
     for side in Side::ALL {
         for k in 0..side.cells() {
-            out.push((strip_name(side, k), strip_model(side, k, painter)));
+            let mut mtrs = Vec::new();
+            let text = if empty { blank(&strip_name(side, k)) } else { strip_model(side, k, painter, &mut mtrs) };
+            out.push((strip_name(side, k), text, mtrs));
         }
     }
     for k in 0..4 {
-        out.push((corner_name(k), corner_model(k, painter)));
+        let mut mtrs = Vec::new();
+        let text = if empty { blank(&corner_name(k)) } else { corner_model(k, painter, &mut mtrs) };
+        out.push((corner_name(k), text, mtrs));
     }
     out
 }

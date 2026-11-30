@@ -15,7 +15,10 @@ workspace. Both need the same ingredients.
   that runs it. (A team server writes into each person's workspace instead, and can mount the user folder read-only.)
 - **Rust 1.98 or newer** (`rustup update`), a C++ compiler and cmake, to build it from source.
 - **Your haks and talk table**, if your module uses custom content: put the `.hak` files in `NWN_HOME/hak/` and the custom
-  `.tlk` in `NWN_HOME/tlk/` (or name it with `LANDSCAPER_TLK`).
+  `.tlk` in `NWN_HOME/tlk/` (or name it with `LANDSCAPER_TLK`). To place your haks' placeables, choose **Area > Module haks…**
+  in the editor (on your own machine), or name the haks with `LANDSCAPER_HAKS` in your module's order (`my_plc,my_tex`), or set
+  it to `module` to read the list from your module checkout's `module.ifo.json`. Without them the Place and Scatter panels offer
+  the game's own placeables.
 - **`nwn_gff`** from [neverwinter.nim](https://github.com/niv/neverwinter.nim) on your `PATH` (it converts game files to and
   from JSON).
 - **The editor's files**: the `nwn-landscaper-web` repository, next to the program (see `LANDSCAPER_WEB`).
@@ -47,12 +50,16 @@ folder's `hak/`, `surface` the footsteps row of `surfacemat.2da` (1 dirt, 3 gras
 Docker setup, run these inside the container (`docker compose exec landscaper landscaper textures list`). The whole library
 is built into `ls_textures.hak` with your exports, so use art you may put in a hak.
 
+Texture packs add ready-made textures: **Get more textures…** in the Paint panel, or `landscaper textures get <pack>`
+([TEXTURE-PACKS.md](TEXTURE-PACKS.md)). On a team server only admins install or remove them.
+
 In the editor, the Paint tool can also pick a texture up from an imported area's ground (`I`, then click): the tileset's own texture
 under the click joins the library as a "Tileset" texture. It needs the tileset's haks in your user folder's `hak/` as any import does.
 
 ## On your own machine
 
-The simplest way is a release download (README, "Install"): unpack it and start the program. To build it from source:
+The simplest way is the app from a release ([Getting started](handbook/getting-started.md)), or the program alone from the same
+release ([The program alone](handbook/program-alone.md)): unpack it and start the program. To build it from source:
 
 ```sh
 git clone https://github.com/plenarius/nwn-landscaper

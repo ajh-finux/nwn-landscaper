@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use tiny_http::Method;
 
-use super::query::area_name_ok;
+use super::query::{area_name_ok, area_name_why};
 use super::{Answer, Ask, fail, json_response, read_body, refuse, response_header};
 use crate::workspace::{areas_dir, exports_dir};
 
@@ -174,7 +174,7 @@ pub(super) fn guard_assignment(name: &str, referenced: &[String]) -> Result<()> 
     }
     let me = crate::workspace::acting_user();
     for n in std::iter::once(name.to_string()).chain(referenced.iter().cloned()) {
-        if let Some(area) = crate::import::recorded(&n)
+        if let Some(area) = crate::import::recorded(&n)?
             && !crate::assignments::allows(&me, &area)?
         {
             return Err(Denied::Ended(area).into());
@@ -186,7 +186,7 @@ pub(super) fn guard_assignment(name: &str, referenced: &[String]) -> Result<()> 
 /// A new (not imported) area can't take an existing area's name or tag. Refused, too, when the module's area list isn't
 /// available (a review service that has never answered): the name can't be checked.
 pub(super) fn guard_new_name(name: &str) -> Result<()> {
-    if !crate::workspace::acting_admin() && crate::import::recorded(name).is_none() && crate::import::production_name(name)? {
+    if !crate::workspace::acting_admin() && crate::import::recorded(name)?.is_none() && crate::import::production_name(name)? {
         return Err(Denied::ProductionName(name.to_string()).into());
     }
     Ok(())
@@ -291,6 +291,16 @@ impl std::error::Error for InUse {}
 /// [`NO_COPY`] when there is no working copy (an area opened from its export or a fresh import). Taken from the bytes, not
 /// the file's time: two saves within one second (or one clock tick of the file system) still differ, and a save of the same
 /// bytes changes nothing anyone could lose.
+/// The area saved at `path` (`name`'s), or None when there is none. An error when it is there but can't be read: taken as
+/// none, the save would replace it with no copy kept, past the check that the editor holds its latest version.
+fn saved_copy(path: &std::path::Path, name: &str) -> Result<Option<Vec<u8>>> {
+    match crate::atomic::read(path) {
+        Ok(d) => Ok(Some(d)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => anyhow::bail!("{name}'s saved copy ({name}.json) can't be read ({e}): nothing was saved; fix or restore it"),
+    }
+}
+
 pub(super) fn version(saved: Option<&[u8]>) -> String {
     let Some(bytes) = saved else { return NO_COPY.to_string() };
     // FNV-1a, 64 bits (its published offset basis and prime): stable across Rust versions, unlike `DefaultHasher`, so a
@@ -312,13 +322,16 @@ pub(super) fn copy_area(source: &str, name: &str, exported: bool) -> Result<serd
     let path = areas_dir().join(format!("{name}.json"));
     let lock = area_lock(&path);
     let _turn = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    anyhow::ensure!(!area_exists(name), "destination already exists");
+    anyhow::ensure!(!area_exists(name) && !super::canvases::canvas_exists(name), "destination already exists");
     let mut value: serde_json::Value = if exported {
         load_export_at(&exports_dir(), source, true)?
     } else {
         let (bytes, _) = load_area(source)?;
         serde_json::from_slice(&bytes)?
     };
+    let palette: Vec<String> =
+        value["palette"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_string).collect();
+    guard_assignment(source, &imports_in(&palette, &value))?;
     value["name"] = name.into();
     if value["module"] == source {
         value["module"] = name.into();
@@ -460,7 +473,8 @@ pub(super) fn area_lock(path: &std::path::Path) -> std::sync::Arc<std::sync::Mut
 /// - `base` (`&base=<version>`): the [`version`] of the working copy the editor's area started from (its open, or its last
 ///   save). Refused with [`Moved`] (409) when the working copy on disk isn't that one any more, unless `replace`: two tabs on
 ///   one area used to save over each other, the last save winning. A save without `base` (an older editor) isn't checked.
-/// - A replaced working copy is kept as `name.json.replaced-<Unix seconds>`, which the next autosave doesn't overwrite.
+/// - A replaced working copy is kept as `name.json.replaced-<Unix seconds>`, which the next autosave doesn't overwrite. A new
+///   area (`new`, or another `created`) that replaces one removes that one's underlay (`underlay.rs`).
 ///
 /// Returns when it was saved (Unix seconds) and its new [`version`].
 fn save_area(name: &str, body: &[u8], new: bool, replace: bool, base: Option<&str>) -> Result<(u64, String)> {
@@ -478,11 +492,13 @@ fn save_area(name: &str, body: &[u8], new: bool, replace: bool, base: Option<&st
     let _turn = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let created = |v: &serde_json::Value| v.get("created").filter(|c| !c.is_null() && c.as_str() != Some("")).cloned();
-    let old = std::fs::read(&path).ok();
+    let old = saved_copy(&path, name)?;
     let other = || {
         let theirs = old.as_deref().and_then(|d| serde_json::from_slice::<serde_json::Value>(d).ok()).and_then(|o| created(&o));
         matches!((created(&v), theirs), (Some(a), Some(b)) if a != b)
     };
+    // (A canvas is never replaced by an area: `replace` doesn't reach it.)
+    anyhow::ensure!(!(new && super::canvases::canvas_exists(name)), "there is a canvas called {name}: pick another name");
     if !replace && ((new && area_exists(name)) || other()) {
         return Err(Taken(name.to_string()).into());
     }
@@ -495,6 +511,11 @@ fn save_area(name: &str, body: &[u8], new: bool, replace: bool, base: Option<&st
     // (A team server's disk quota, crate::quota: the save, and the copy of the area it replaces.)
     let replacing = old.as_ref().filter(|_| replace && (new || other() || moved)).map_or(0, Vec::len);
     crate::quota::room(name, (body.len() + replacing) as u64)?;
+    // A new area that replaces another (`new`, or another `created`) doesn't take over its underlay: the picture was traced for
+    // that one.
+    if replace && (new || other()) {
+        let _ = std::fs::remove_file(dir.join(format!("{name}.underlay")));
+    }
     if let Some(old) = &old {
         if replacing > 0 {
             crate::atomic::write(&dir.join(format!("{name}.json.replaced-{now}")), old)?;
@@ -517,7 +538,8 @@ fn save_area(name: &str, body: &[u8], new: bool, replace: bool, base: Option<&st
 ///
 /// What it has goes as follows; the area's name is free again at once, and it no longer counts as one of the workspace's areas
 /// ([`crate::quota`]):
-/// - its working copy (`areas/<name>.json`) and its import (`exports/<name>.import/` and its picture) are moved, as they are,
+/// - its working copy (`areas/<name>.json`, and its underlay `areas/<name>.underlay`) and its import (`exports/<name>.import/`
+///   and its picture) are moved, as they are,
 ///   into a folder of their own in `deleted/` (`<name>-<Unix seconds>/`, see [`crate::workspace::deleted_dir`]), for an admin
 ///   to bring back. On a team server, the newest 3 deleted copies of each name stay, and they count towards the 5 GB.
 /// - what can be made again from them is removed: the copy before the last save (`.bak`), the last export (its header,
@@ -537,7 +559,7 @@ fn delete_area(name: &str, base: Option<&str>) -> Result<String> {
     if !area_exists(name) {
         return Err(NoArea(name.to_string()).into());
     }
-    let old = std::fs::read(&path).ok();
+    let old = saved_copy(&path, name)?;
     let there = version(old.as_deref());
     if base != there {
         let saved = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
@@ -558,7 +580,12 @@ fn delete_area(name: &str, base: Option<&str>) -> Result<String> {
         .map(|at| deleted.join(format!("{name}-{at}")))
         .find(|d| std::fs::create_dir(d).is_ok())
         .with_context(|| format!("no folder for {name} in {}", deleted.display()))?;
-    for (from, dir) in [(path.clone(), "areas"), (import, "exports"), (exports.join(format!("{name}.import.view.png")), "exports")] {
+    for (from, dir) in [
+        (path.clone(), "areas"),
+        (areas.join(format!("{name}.underlay")), "areas"),
+        (import, "exports"),
+        (exports.join(format!("{name}.import.view.png")), "exports"),
+    ] {
         if from.exists() {
             let to = aside.join(dir);
             std::fs::create_dir_all(&to)?;
@@ -570,7 +597,7 @@ fn delete_area(name: &str, base: Option<&str>) -> Result<String> {
     // What can be made again: the copy before the last save, the last export and the Check's scratch copy.
     let _ = std::fs::remove_file(areas.join(format!("{name}.json.bak")));
     for dir in [exports.clone(), exports.join(".check")] {
-        for ext in ["json", "f32", "materials", "import.png"] {
+        for ext in ["json", "f32", "materials", "blend", "import.png"] {
             let file = format!("{name}.{ext}");
             let _ = std::fs::remove_file(dir.join(&file));
             let _ = std::fs::remove_file(dir.join(format!(".{file}.rollback")));
@@ -596,7 +623,7 @@ fn import_users(name: &str) -> Vec<String> {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let file = e.file_name().to_string_lossy().into_owned();
             let Some(other) = file.strip_suffix(".json").filter(|n| area_name_ok(n) && *n != name) else { continue };
-            let Some(uses) = std::fs::read(e.path()).ok().and_then(|d| serde_json::from_slice::<Uses>(&d).ok()) else { continue };
+            let Some(uses) = crate::atomic::read(&e.path()).ok().and_then(|d| serde_json::from_slice::<Uses>(&d).ok()) else { continue };
             let palette: Vec<String> = uses.palette.iter().filter_map(|p| p.as_str().map(str::to_string)).collect();
             if imports_in(&palette, &serde_json::json!({ "objects": uses.objects })).iter().any(|i| i == name) {
                 by.insert(other.to_string());
@@ -629,7 +656,7 @@ struct Header {
 impl Header {
     /// The header of the area at `path`, if it is one.
     fn read(path: &std::path::Path) -> Option<Header> {
-        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+        serde_json::from_slice(&crate::atomic::read(path).ok()?).ok()
     }
 
     /// The area's row in the list (without when it was saved or exported).
@@ -641,21 +668,67 @@ impl Header {
     }
 }
 
-/// The areas there are: saved by the editor, exported, or both; newest first.
+/// The working copy in `file` of the areas folder (its path `path`): its name and header, or why it can't be listed (as a
+/// builder reads it). An area is opened by its file's name ([`load_area`]), so its `name` must be that, and a name the editor
+/// can make.
+fn working_copy(path: &std::path::Path, file: &str) -> std::result::Result<(String, Header), String> {
+    let bytes = crate::atomic::read(path).map_err(|e| format!("it can't be read ({e})"))?;
+    let h: Header = serde_json::from_slice(&bytes).map_err(|e| match e.classify() {
+        serde_json::error::Category::Data => "it isn't an area: its JSON has no area header (name, tiles, heights)".to_string(),
+        _ => format!("it isn't valid JSON ({e})"),
+    })?;
+    let name = match &h.name {
+        serde_json::Value::String(n) => n.clone(),
+        serde_json::Value::Null => return Err("it has no \"name\"".to_string()),
+        _ => return Err("its \"name\" isn't text".to_string()),
+    };
+    if let Some(why) = area_name_why(&name) {
+        return Err(format!("its name {name:?} {why}"));
+    }
+    if file.strip_suffix(".json") != Some(name.as_str()) {
+        return Err(format!("its name is {name:?} but the file is {file}: an area is opened by its file's name, so rename it {name}.json"));
+    }
+    Ok((name, h))
+}
+
+/// Says in the server's log that the working copy at `path` isn't listed, and why: once, not at every listing (the editor asks
+/// for the list at each Open). Again if the reason changes. Whether it said so.
+fn warn_unlisted(path: &std::path::Path, why: &str) -> bool {
+    static SAID: std::sync::Mutex<Option<std::collections::HashSet<(PathBuf, String)>>> = std::sync::Mutex::new(None);
+    let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let first = said.get_or_insert_with(Default::default).insert((path.to_path_buf(), why.to_string()));
+    if first {
+        eprintln!("warning: {} isn't in the area list: {why}", path.display());
+    }
+    first
+}
+
+/// The areas there are: saved by the editor, exported, or both; newest first. With `unlisted`, the `.json` files of the areas
+/// folder left out of the list ({ file, why }), for the editor's Open to show: a file copied in by hand with a name the editor
+/// can't open used to vanish without a word.
 fn list_areas() -> serde_json::Value {
     let secs = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let mut by_name: std::collections::BTreeMap<String, serde_json::Value> = Default::default();
+    let mut unlisted = Vec::new();
     for e in std::fs::read_dir(areas_dir()).into_iter().flatten().flatten() {
         let p = e.path();
         if p.extension().and_then(|x| x.to_str()) != Some("json") {
             continue;
         }
-        let Some(h) = Header::read(&p) else { continue };
-        let Some(name) = h.name.as_str().filter(|n| area_name_ok(n)) else { continue };
-        let mut row = h.row(name);
+        let file = e.file_name().to_string_lossy().into_owned();
+        let (name, h) = match working_copy(&p, &file) {
+            Ok(a) => a,
+            Err(why) => {
+                let _ = warn_unlisted(&p, &why);
+                unlisted.push(serde_json::json!({ "file": file, "why": why }));
+                continue;
+            }
+        };
+        let mut row = h.row(&name);
         row["saved"] = e.metadata().and_then(|m| m.modified()).map_or(0, secs).into();
-        by_name.insert(name.to_string(), row);
+        by_name.insert(name, row);
     }
+    unlisted.sort_by(|a, b| a["file"].as_str().cmp(&b["file"].as_str()));
     let mut out: Vec<(std::time::SystemTime, serde_json::Value)> = Vec::new();
     if let Ok(dir) = std::fs::read_dir(exports_dir()) {
         for e in dir.flatten() {
@@ -687,7 +760,7 @@ fn list_areas() -> serde_json::Value {
         (std::time::UNIX_EPOCH + std::time::Duration::from_secs(latest), a)
     }));
     out.sort_by_key(|a| std::cmp::Reverse(a.0));
-    serde_json::json!({ "areas": out.into_iter().map(|(_, v)| v).collect::<Vec<_>>() })
+    serde_json::json!({ "areas": out.into_iter().map(|(_, v)| v).collect::<Vec<_>>(), "unlisted": unlisted })
 }
 
 /// An area as the editor keeps one (Area.toJSON), as JSON: its saved working copy as it was saved, else its last export (header,
@@ -695,7 +768,7 @@ fn list_areas() -> serde_json::Value {
 fn load_area(name: &str) -> Result<(Vec<u8>, String)> {
     anyhow::ensure!(area_name_ok(name), "bad area name");
     // The editor's working copy (sent as it is, once it is known to be JSON), else the last export.
-    if let Ok(saved) = std::fs::read(areas_dir().join(format!("{name}.json"))) {
+    if let Ok(saved) = crate::atomic::read(&areas_dir().join(format!("{name}.json"))) {
         serde_json::from_slice::<serde::de::IgnoredAny>(&saved)?;
         let version = version(Some(&saved));
         return Ok((saved, version));
@@ -709,12 +782,15 @@ fn load_export_at(dir: &std::path::Path, name: &str, require_export: bool) -> Re
     use base64::Engine;
     anyhow::ensure!(area_name_ok(name), "bad area name");
     let mut h: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{name}.json"))).context("no such exported area")?)?;
+        serde_json::from_str(&crate::atomic::read_to_string(&dir.join(format!("{name}.json"))).context("no such exported area")?)?;
     anyhow::ensure!(!require_export || h["imported"].as_bool() != Some(true), "source is not an editor export");
     let b64 = base64::engine::general_purpose::STANDARD;
-    h["heights"] = b64.encode(std::fs::read(dir.join(format!("{name}.f32")))?).into();
-    if let Ok(m) = std::fs::read(dir.join(format!("{name}.materials"))) {
+    h["heights"] = b64.encode(crate::atomic::read(&dir.join(format!("{name}.f32")))?).into();
+    if let Ok(m) = crate::atomic::read(&dir.join(format!("{name}.materials"))) {
         h["materials"] = b64.encode(m).into();
+    }
+    if let Some(f) = h["blend"].as_str().map(str::to_string) {
+        h["blend"] = crate::atomic::read(&dir.join(f)).map_or(serde_json::Value::Null, |b| b64.encode(b).into());
     }
     if h["palette"].is_null() {
         h["palette"] = serde_json::json!(["grassMedium"]);
@@ -794,6 +870,53 @@ mod tests {
             assert!(!resref_ok(bad), "{bad}");
         }
     }
+
+    /// Why the working copy `file`, holding `body`, isn't listed (`None`: it is).
+    fn unlisted(dir: &std::path::Path, file: &str, body: &str) -> Option<String> {
+        let path = dir.join(file);
+        std::fs::write(&path, body).unwrap();
+        working_copy(&path, file).err()
+    }
+
+    #[test]
+    fn a_working_copy_the_list_leaves_out_says_why() {
+        let dir = std::env::temp_dir().join(format!("landscaper-unlisted-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let area = |name: &str| format!(r#"{{"name":"{name}","tiles":3,"heights":"AAAA"}}"#);
+        assert_eq!(unlisted(&dir, "bay.json", &area("bay")), None);
+        let (name, h) = working_copy(&dir.join("bay.json"), "bay.json").unwrap();
+        assert_eq!((name.as_str(), h.tiles.as_u64()), ("bay", Some(3)));
+        // A bad name: too long, or other characters.
+        assert_eq!(
+            unlisted(&dir, "showcanyon.json", &area("showcanyon")).unwrap(),
+            r#"its name "showcanyon" is longer than 9 characters (1-9 lower case letters, digits or _)"#
+        );
+        assert!(unlisted(&dir, "Bay-1.json", &area("Bay-1")).unwrap().contains("characters other than"));
+        // Not JSON, or JSON that isn't an area.
+        let why = unlisted(&dir, "broken.json", r#"{"name":"broken","tiles":"#).unwrap();
+        assert!(why.starts_with("it isn't valid JSON (") && why.contains("line 1"), "{why}");
+        assert_eq!(unlisted(&dir, "empty.json", "").unwrap().split(' ').take(4).collect::<Vec<_>>(), ["it", "isn't", "valid", "JSON"]);
+        assert!(unlisted(&dir, "list.json", "7").unwrap().starts_with("it isn't an area: "));
+        // No name, or one that isn't text.
+        assert_eq!(unlisted(&dir, "noname.json", r#"{"tiles":3}"#).unwrap(), r#"it has no "name""#);
+        assert_eq!(unlisted(&dir, "num.json", r#"{"name":5}"#).unwrap(), r#"its "name" isn't text"#);
+        // A name the file doesn't have: opening it would ask for another file.
+        assert_eq!(
+            unlisted(&dir, "copy.json", &area("bay")).unwrap(),
+            r#"its name is "bay" but the file is copy.json: an area is opened by its file's name, so rename it bay.json"#
+        );
+        assert!(unlisted(&dir, "showcanyon2.json", &area("showcan")).unwrap().contains("rename it showcan.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unlisted_file_is_logged_once_and_again_when_its_reason_changes() {
+        let path = std::path::Path::new("/nowhere/areas/once.json");
+        assert!(warn_unlisted(path, "its name is bad"));
+        assert!(!warn_unlisted(path, "its name is bad"));
+        assert!(warn_unlisted(path, "it isn't valid JSON"));
+        assert!(warn_unlisted(std::path::Path::new("/nowhere/areas/other.json"), "its name is bad"));
+    }
 }
 
 #[cfg(test)]
@@ -810,10 +933,11 @@ mod copy_tests {
             {"id":"yard-a","version":"yard-v2","fill":true,"texture":"cobble","radius":1,"strength":1,
              "anchors":[{"x":1,"y":2,"incoming":{"x":0,"y":0}},{"x":3,"y":2},{"x":3,"y":4}],"runs":[[1,3,0],[5,1,-1]]}
         ]);
-        let header = serde_json::json!({"name":"house","tiles":3,"groups":groups,"objects":[{"id":7,"model":"building"}],"things":[{"id":8}],"editorThings":things,"paintCurves":roads,"nextObjectId":20,"nextThingId":30,"originals":{"removed":[],"moved":{},"edited":{}}});
+        let header = serde_json::json!({"name":"house","tiles":3,"groups":groups,"objects":[{"id":7,"model":"building"}],"things":[{"id":8}],"editorThings":things,"paintCurves":roads,"nextObjectId":20,"nextThingId":30,"originals":{"removed":["WaypointList:0:old"],"moved":{},"edited":{}},"blend":"house.blend","palette":["grassMedium","floorCobble"],"ambience":[{"kind":"mist","x":1,"y":2,"z":3}]});
         std::fs::write(dir.join("house.json"), serde_json::to_vec(&header).unwrap()).unwrap();
         std::fs::write(dir.join("house.f32"), [0_u8; 16]).unwrap();
         std::fs::write(dir.join("house.materials"), [0_u8; 4]).unwrap();
+        std::fs::write(dir.join("house.blend"), [1_u8, 127, 0, 0, 1, 64, 0, 0]).unwrap();
         let restored = load_export_at(&dir, "house", true).unwrap();
         assert_eq!(restored["groups"], groups);
         assert_eq!(restored["things"], things);
@@ -821,6 +945,12 @@ mod copy_tests {
         assert_eq!(restored["nextObjectId"], 20);
         assert_eq!(restored["nextThingId"], 30);
         assert_eq!(restored["originals"], header["originals"]);
+        assert_eq!(restored["ambience"], header["ambience"]);
+        use base64::Engine;
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD.decode(restored["blend"].as_str().unwrap()).unwrap(),
+            [1, 127, 0, 0, 1, 64, 0, 0]
+        );
         assert!(restored["heights"].is_string());
         let mut old = header;
         old.as_object_mut().unwrap().remove("groups");

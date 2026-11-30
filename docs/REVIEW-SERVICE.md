@@ -141,10 +141,12 @@ Pictures of the module's own creatures and items, for a service that can draw th
 For a service whose dev game server can take a builder's areas and tile files with no restart. The editor's Publish dialog shows
 **Try on dev** when `GET /api/v1/dev/trial` answers (and not when it answers `503` with `"available": false`: trials are off). One
 trial per builder; a new one replaces their last. New scripts and `.2da` files need a restart, so a service may refuse them
-here: they go through Publish. Refusals are a `detail` sentence, which the editor shows as it is.
+here: they go through Publish. Refusals are a `detail` sentence, which the editor shows as it is. A trial should take an area
+of any size, even one too large to publish: it is how a builder tries a big area before cutting it down.
 
-- **`POST /api/v1/dev/trial`** (*15 min*): the `publish-module` form below, without `dry_run`, for the area or its whole module
-  (always with `library_files`: without the shared texture library the floors show magenta). The answer, shown to the builder:
+- **`POST /api/v1/dev/trial`** (*15 min, and a second more per MB sent*): the `publish-module` form below, without `dry_run`,
+  for the area or its whole module (always with `library_files`: without the shared texture library the floors show
+  magenta). The answer, shown to the builder:
 
   ```json
   { "user": "alice", "revs": { "bay1": 4 }, "reconnect": true,
@@ -163,15 +165,25 @@ here: they go through Publish. Refusals are a `detail` sentence, which the edito
 
 ## Publishing
 
-`POST`, `multipart/form-data`, 15 minutes. With `dry_run` true the service only checks what it was sent and says what the pull
-requests would hold; the editor shows that before the builder confirms, then sends the same with `dry_run` false. The service opens
-the pull requests; the Landscaper never merges anything. Each zip holds files at the paths they go to.
+`POST`, `multipart/form-data`, 15 minutes and a second more per MB sent. With `dry_run` true the service only checks what it was
+sent and says what the pull requests would hold; the editor shows that before the builder confirms, then sends the same with
+`dry_run` false. The service opens the pull requests; the Landscaper never merges anything. Each zip holds files at the paths they
+go to.
 
-A dry run names the tile and library files instead of sending them: `hak_manifest` (`tiles.json`) and `library_manifest`
-(`library.json`) in place of `hak_files` and `library_files`, each a JSON object `{ "<file>": ["<git blob id>", <size>] }`, so
-the service can compare them with the files the module's haks already have. A service that wants the files themselves answers
-422 to a form without `hak_files` (FastAPI's own refusal does), and the team server sends the check again with the zips. A real
-publish always sends the zips.
+A dry run names the tile, library and skies files instead of sending them: `hak_manifest` (`tiles.json`), `library_manifest`
+(`library.json`) and `skies_manifest` (`skies.json`) in place of `hak_files`, `library_files` and `skies_files`, each a JSON
+object `{ "<file>": ["<git blob id>", <size>] }`, so the service can compare them with the files the module's haks already have. A
+service that wants the files themselves answers 422 to a form without `hak_files` (FastAPI's own refusal does), and the team
+server sends the check again with the zips. A real publish always sends the zips.
+
+A service may limit what a publish takes (its size, its number of files or areas). A refusal for that alone is `422` with
+`"code": "too_large"` beside the `detail` sentence (`size`, `limit` and `unit` (`bytes`, `files` or `areas`) may come with
+it): the editor then says the area is too large to publish and still offers **Try on dev**, which has no such limit.
+
+```json
+{ "detail": "bay1: the tile files are 476 MB, more than the 200 MB a publish takes", "code": "too_large",
+  "size": 499122176, "limit": 209715200, "unit": "bytes" }
+```
 
 ### `POST /api/v1/areas/publish`
 
@@ -189,13 +201,15 @@ One area. Fields:
 | `module_files` (`module.zip`) | The area's `.are.json`, `.git.json` and `.gic.json` in the module's source layout (CONFIGURATION.md, `LANDSCAPER_LAYOUT`), without the builder's hidden mark |
 | `hak_files` (`tiles.zip`) | The area's tileset files: models, walkmeshes, textures, minimaps, the `.set` |
 | `library_files` (`library.zip`) | Optional: the shared texture library hak's files, for the service to add when the module's haks lack them |
+| `skies_files` (`skies.zip`) | Only when the area has a Landscaper sky ([SKY-PACKS.md](SKY-PACKS.md)): the skies' hak's files, its `skyboxes.2da` among them (the module's table with the skies' rows added). The area's `SkyBox` is one of those rows, so the service must add them, and list `ls_skies` above every hak of the module with its own `skyboxes.2da` |
 | `blueprint_files` (`blueprints.zip`) | Optional: the builder's own blueprints the area uses |
 
 ### `POST /api/v1/areas/publish-module`
 
 Several areas as one set of pull requests. Fields: `user`, `note`, `dry_run`, `areas` (a JSON list of
 `{ "name", "area", "new", "kind", "export" }`), then for each area `module_<name>` and `hak_<name>` (zips as above; on a dry run
-`hakmanifest_<name>` instead of `hak_<name>`), and the optional `library_files` (or `library_manifest`) and `blueprint_files`.
+`hakmanifest_<name>` instead of `hak_<name>`), and the optional `library_files` (or `library_manifest`), `skies_files` (or
+`skies_manifest`) and `blueprint_files`.
 `kind` is the group (the folder inside the areas folder) the area's files go in, as in a package: the folder the area is already
 in when the team server has a module checkout, else `LANDSCAPER_AREA_FOLDER` (`core` in the `folders` layout, empty, for none,
 in nasher's). A service that knows where a reworked area is should keep it there.
@@ -251,12 +265,12 @@ The builder's exports that can be fetched, by name.
 ```json
 [ { "name": "elmwood", "area": "elmwood", "new": false, "module": "elmwood", "exported_at": 1795000000,
     "export": "<the export id>", "hak": { "bytes": 7340032, "sha256": "<hex>" },
-    "library": { "bytes": 10485760, "sha256": "<hex>" } } ]
+    "library": { "bytes": 10485760, "sha256": "<hex>" }, "skies": null } ]
 ```
 
 `area` is the resref the module will know it by (an existing area's for a rework, as `new` says), `module` the module the export
 went into, `exported_at` when its hak was written (Unix seconds). `hak` is `nwn/hak/<name>.hak`; `library` is the workspace's
-shared texture library hak (the same in every entry), or `null` when there is none.
+shared texture library hak (the same in every entry), or `null` when there is none; `skies` the same for the skies' hak.
 
 ### `GET /api/service/export?user=<user>&name=<name>`
 
@@ -281,3 +295,7 @@ The export's hak (`application/octet-stream`), checked as `export` is.
 ### `GET /api/service/library?user=<user>`
 
 The workspace's shared texture library hak, the same way; 404 when there is none.
+
+### `GET /api/service/skies?user=<user>`
+
+The workspace's skies hak (`ls_skies.hak`, with its `skyboxes.2da`), the same way; 404 when there is none.

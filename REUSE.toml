@@ -16,11 +16,15 @@ path = [
     "**/*.yml",
     "**/*.hbs",
     "**/*.png",
+    "app/icons/**",
+    "**/*.webp",
+    "vault/description.html",
     "**/.gitignore",
     "**/.dockerignore",
     "**/Dockerfile",
     "**/*.example",
     ".editorconfig",
+    ".gitleaksignore",
     ".markdownlint.jsonc",
     ".vale.ini",
     ".vale/**",
@@ -48,3 +52,27 @@ path = "vendor/tiny_http/**"
 precedence = "override"
 SPDX-FileCopyrightText = "Copyright (c) 2014-2019 The tiny-http contributors"
 SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+# The particle pack: models, pack.json, sample placeables.2da rows, placeholder textures and their script, written for this
+# repository, nothing taken from the game (the models name stock textures, which the game supplies). CC0-1.0, so any team can
+# ship it in its haks; the rest of the repository stays GPL-3.0-or-later.
+[[annotations]]
+path = "packs/particles/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 plenarius"
+SPDX-License-Identifier = "CC0-1.0"
+
+# The baked-ambience tests' small particle pack (its pack.json and textures; the models carry their own header).
+[[annotations]]
+path = ["tests/ambience-pack/pack.json", "tests/ambience-pack/textures/*.tga"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "Copyright (C) 2026 plenarius"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# The web demo's texture pack: CC0 photographs from ambientCG and Poly Haven, fitted by packs/demo/make.py. Each picture's
+# source and authors are in packs/demo/CREDITS.md.
+[[annotations]]
+path = "packs/demo/pictures/**"
+precedence = "override"
+SPDX-FileCopyrightText = "ambientCG, Poly Haven and their authors (packs/demo/CREDITS.md)"
+SPDX-License-Identifier = "CC0-1.0"

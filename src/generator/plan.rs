@@ -5,8 +5,8 @@
 //! tile edge, and the in-tile crossings too costly for it cut.
 
 use super::{
-    CLIFF_OVERRIDE, FLAT_OVERRIDE, MAT_GRASS, MAT_NONWALK, TILE, TRANSITION, WALKABLE_NZ, blocked, flat, height, normal_z, rugged,
-    tile_level, tiles_x, tiles_y,
+    CLIFF_OVERRIDE, FLAT_OVERRIDE, MAT_GRASS, MAT_NONWALK, TILE, WALKABLE_NZ, blocked, flat, height, normal_z, rugged, tile_level, tiles_x,
+    tiles_y, transition,
 };
 use crate::{heightmap, mincut, pathnode, rtin, seams, sim};
 
@@ -19,6 +19,14 @@ pub(crate) struct Walk {
     pub(crate) faces: Vec<([u32; 3], u32)>,
     /// Faces made non-walkable on purpose (untangle's cuts): hole filling must leave them alone. Empty: none.
     locked: Vec<bool>,
+}
+
+impl Walk {
+    /// This walkmesh with fewer faces where it is plain (simplify.rs), as the tile's files carry it.
+    pub(super) fn simplified(&self) -> Walk {
+        let (verts, faces) = super::simplify::walkmesh(&self.verts, &self.faces);
+        Walk { verts, faces, locked: Vec::new() }
+    }
 }
 
 /// Walkmesh height error allowed (m) when simplifying.
@@ -64,7 +72,13 @@ pub(crate) fn area_plan() -> std::sync::Arc<(Vec<Walk>, Vec<(char, u8)>)> {
     *cache = None;
     let plan: Plan = {
         let t0 = std::time::Instant::now();
-        let mut walks: Vec<Walk> = (0..tiles_x() * tiles_y()).map(|i| walkmesh_raw(i % tiles_x(), i / tiles_x())).collect();
+        let kept = kept_tiles();
+        let mut walks: Vec<Walk> = (0..tiles_x() * tiles_y())
+            .map(|i| match &kept[i] {
+                Some((w, ..)) => w.clone(),
+                None => walkmesh_raw(i % tiles_x(), i / tiles_x()),
+            })
+            .collect();
         if std::env::var_os("LS_TIMING").is_some() {
             eprintln!("  walkmeshes {:.2}s", t0.elapsed().as_secs_f32());
         }
@@ -116,9 +130,39 @@ pub(super) fn tile_mesh(i: usize, w: &Walk) -> seams::TileMesh {
     }
 }
 
+/// Each tile an import keeps as the original tileset's ([`crate::keep`]): its walkmesh as placed (walkable as surfacemat.2da
+/// says) and its path node in the area's frame. The plan fits the other tiles to these; they never change.
+fn kept_tiles() -> Vec<Option<(Walk, char, u8)>> {
+    let n = tiles_x() * tiles_y();
+    let Some(plan) = crate::keep::plan().filter(|p| p.count() > 0) else { return vec![None; n] };
+    let game = crate::models::game().ok();
+    let surfacemat = game.and_then(|g| g.table("surfacemat").ok());
+    let walkable = |m: u32| surfacemat.as_ref().and_then(|t| t.get(m as usize, "Walk")).is_some_and(|v| v.trim() == "1");
+    (0..n)
+        .map(|i| {
+            let t = plan.tiles.get(i)?.as_ref()?;
+            let faces = game.and_then(|g| crate::keep::walkmesh(g, &t.model, t.orientation).ok()).unwrap_or_default();
+            let mut verts: Vec<[f32; 3]> = Vec::new();
+            let mut at: std::collections::HashMap<[u32; 3], u32> = Default::default();
+            let mut index = |p: glam::Vec3| {
+                let v = [p.x, p.y, p.z];
+                *at.entry(v.map(f32::to_bits)).or_insert_with(|| {
+                    verts.push(v);
+                    verts.len() as u32 - 1
+                })
+            };
+            let faces: Vec<([u32; 3], u32)> =
+                faces.iter().map(|(p, m)| (p.map(&mut index), if walkable(*m) { MAT_GRASS } else { MAT_NONWALK })).collect();
+            Some((Walk { verts, faces, locked: Vec::new() }, t.path_node, crate::keep::area_path_orientation(t)))
+        })
+        .collect()
+}
+
 /// Steps 2-4 of `area_plan` until stable; returns the layouts.
 fn plan_rounds(walks: &mut [Walk]) -> Vec<(char, u8)> {
     let old = std::env::var_os("LS_OLD_SEAMS").is_some();
+    let kept = kept_tiles();
+    let fixed: Vec<Option<(char, u8)>> = kept.iter().map(|k| k.as_ref().map(|(_, l, o)| (*l, *o))).collect();
     let mut nodes = Vec::new();
     for round in 0..8 {
         if !old {
@@ -129,9 +173,15 @@ fn plan_rounds(walks: &mut [Walk]) -> Vec<(char, u8)> {
                     face.1 = if *walk { MAT_GRASS } else { MAT_NONWALK };
                 }
             }
+            // A kept tile's walkmesh is the original's: only the rebuilt side of a seam gives way.
+            for (w, k) in walks.iter_mut().zip(&kept) {
+                if let Some((orig, ..)) = k {
+                    w.faces.clone_from(&orig.faces);
+                }
+            }
         }
         let t0 = std::time::Instant::now();
-        let (picked, pruned) = choose_path_nodes_for(walks, !old && std::env::var_os("LS_NO_PRUNE").is_none());
+        let (picked, pruned) = choose_path_nodes_for(walks, !old && std::env::var_os("LS_NO_PRUNE").is_none(), &fixed);
         if std::env::var_os("LS_TIMING").is_some() {
             eprintln!("  round {round}: choose {:.2}s, pruned {pruned}", t0.elapsed().as_secs_f32());
         }
@@ -175,6 +225,10 @@ pub(crate) fn in_parallel<T: Sync + Copy, R: Send>(items: &[T], f: impl Fn(T) ->
 /// `f` of each item, in order, worked on at most `threads` threads (started for this call and gone when it returns).
 pub(crate) fn in_parallel_on<T: Sync + Copy, R: Send>(threads: usize, items: &[T], f: impl Fn(T) -> R + Sync) -> Vec<R> {
     let threads = threads.max(1).min(items.len().max(1));
+    // One thread (and always in the browser build, which has none to start): on this one.
+    if threads == 1 || cfg!(target_family = "wasm") {
+        return items.iter().map(|&item| f(item)).collect();
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut out: Vec<(usize, R)> = std::thread::scope(|s| {
         let workers: Vec<_> = (0..threads)
@@ -208,7 +262,7 @@ pub(super) fn sim_area_of(walks: &[Walk], nodes: &[(char, u8)]) -> sim::Area {
             level: tile_level(i % tiles_x(), i / tiles_x()),
         })
         .collect();
-    sim::Area::new(tiles_x() as i32, tiles_y() as i32, tiles, TRANSITION)
+    sim::Area::new(tiles_x() as i32, tiles_y() as i32, tiles, transition())
 }
 
 /// A digest of a plan as the simulator sees it ([`sim_area_of`]'s inputs).
@@ -403,7 +457,7 @@ pub(super) fn walkmesh_raw(tx: usize, ty: usize) -> Walk {
     let n = walk_samples();
     let step = TILE / (n - 1) as f32;
     let (ox, oy) = (tx as f32 * TILE, ty as f32 * TILE);
-    let base = tile_level(tx, ty) as f32 * TRANSITION;
+    let base = tile_level(tx, ty) as f32 * transition();
     let h = |i: f32, j: f32| height(ox + i * step, oy + j * step);
     let mut heights = Vec::with_capacity(n * n);
     let mut walkable = Vec::with_capacity(n * n);
@@ -431,8 +485,14 @@ pub(super) fn walkmesh_raw(tx: usize, ty: usize) -> Walk {
     let seams = std::env::var_os("LS_OLD_SEAMS").is_none();
     let max_error = std::env::var("LS_WALK_ERROR").ok().and_then(|v| v.parse().ok()).unwrap_or(WALK_ERROR);
     let mesh = rtin::build(&samples, max_error, seams);
-    let verts: Vec<[f32; 3]> =
-        mesh.verts.iter().map(|&(i, j)| [i as f32 * step - TILE / 2.0, j as f32 * step - TILE / 2.0, heights[j * n + i] - base]).collect();
+    // Heights to the millimetre: the .wok is text, and the digits an f32 prints past that were 14% of the grassland showcase's.
+    // (x and y are multiples of the step already.)
+    let mm = |z: f32| (z * 1000.0).round() / 1000.0;
+    let verts: Vec<[f32; 3]> = mesh
+        .verts
+        .iter()
+        .map(|&(i, j)| [i as f32 * step - TILE / 2.0, j as f32 * step - TILE / 2.0, mm(heights[j * n + i] - base)])
+        .collect();
     let walk_at = |v: u32| {
         let (i, j) = mesh.verts[v as usize];
         walkable[j * n + i]
@@ -487,14 +547,14 @@ fn print_path_nodes(nodes: &[(char, u8)]) {
 
 /// Chooses each tile's layout from its walkmesh; with `prune`, also makes non-walkable the border-touching regions no chosen node
 /// owns. Returns the layouts and how many faces were pruned.
-fn choose_path_nodes_for(walks: &mut [Walk], prune: bool) -> (Vec<(char, u8)>, usize) {
+fn choose_path_nodes_for(walks: &mut [Walk], prune: bool, fixed: &[Option<(char, u8)>]) -> (Vec<(char, u8)>, usize) {
     let layouts: std::borrow::Cow<'_, [pathnode::Layout]> = if std::env::var_os("LS_UPPER").is_some() {
         pathnode::layouts().iter().filter(|l| l.letter.is_ascii_uppercase()).cloned().collect()
     } else {
         pathnode::layouts().into()
     };
     let points = pathnode::edge_points(&layouts);
-    let regions: Vec<pathnode::Regions> = walks
+    let mut regions: Vec<pathnode::Regions> = walks
         .iter()
         .map(|w| {
             let verts: Vec<[f32; 3]> = w.verts.iter().map(|v| [v[0] + TILE / 2.0, v[1] + TILE / 2.0, v[2]]).collect();
@@ -506,15 +566,31 @@ fn choose_path_nodes_for(walks: &mut [Walk], prune: bool) -> (Vec<(char, u8)>, u
             }
         })
         .collect();
+    for (i, (r, f)) in regions.iter_mut().zip(fixed).enumerate() {
+        if let Some((letter, orientation)) = f {
+            r.fix(*letter, *orientation);
+        } else if let Some(o) = crate::keep::original(i % tiles_x(), i / tiles_x()) {
+            r.prefer(o.path_node, crate::keep::area_path_orientation(&o));
+        }
+    }
+    let lone = std::env::var_os("LS_NO_LONE").is_none();
+    if lone {
+        pathnode::serve_lone_regions(&layouts, &mut regions, tiles_x(), &[]);
+    }
     if std::env::var_os("LS_TIMING").is_some() {
         eprintln!("    regions done");
     }
-    let picks = pathnode::choose(&layouts, &regions, tiles_x(), tiles_y());
+    let mut picks = pathnode::choose(&layouts, &regions, tiles_x(), tiles_y());
+    // Ground the choice left an island (its exits face water, say): served through crossings too, then chosen again.
+    let islands = if lone { pathnode::cut_off(&layouts, &regions, &picks, tiles_x(), tiles_y()) } else { Vec::new() };
+    if !islands.is_empty() && pathnode::serve_lone_regions(&layouts, &mut regions, tiles_x(), &islands) > 0 {
+        picks = pathnode::choose(&layouts, &regions, tiles_x(), tiles_y());
+    }
     let mut pruned = 0;
     if prune {
         for (i, p) in picks.iter().enumerate() {
-            if let Some(j) = p {
-                for f in regions[i].unowned_border_faces(&layouts[*j]) {
+            if let Some(j) = p.filter(|_| fixed.get(i).is_none_or(Option::is_none)) {
+                for f in regions[i].unowned_border_faces(&layouts[j]) {
                     walks[i].faces[f].1 = MAT_NONWALK;
                     pruned += 1;
                 }
@@ -522,7 +598,7 @@ fn choose_path_nodes_for(walks: &mut [Walk], prune: bool) -> (Vec<(char, u8)>, u
         }
         if std::env::var_os("LS_KEEP_UNREPRESENTED").is_none() {
             for (t, f) in pathnode::unrepresented_crossings(&layouts, &regions, &picks, tiles_x(), tiles_y()) {
-                if walks[t].faces[f].1 != MAT_NONWALK {
+                if fixed.get(t).is_none_or(Option::is_none) && walks[t].faces[f].1 != MAT_NONWALK {
                     walks[t].faces[f].1 = MAT_NONWALK;
                     pruned += 1;
                 }
@@ -556,6 +632,17 @@ mod tests {
         assert!(std::panic::catch_unwind(|| as_export(|| panic!("in an export"))).is_err());
         assert!(!EXPORTING.get());
         assert!(as_export(|| !std::thread::scope(|s| s.spawn(|| EXPORTING.get()).join().unwrap())));
+    }
+
+    #[test]
+    fn walkmesh_heights_are_whole_millimetres() {
+        let w = super::walkmesh_raw(1, 1);
+        for v in &w.verts {
+            let mm = v[2] * 1000.0;
+            assert!((mm - mm.round()).abs() < 0.01, "{v:?}");
+            // (printed as the .wok has it: no more than three decimals)
+            assert!(super::super::num(v[2]).split('.').nth(1).is_none_or(|d| d.len() <= 3), "{}", super::super::num(v[2]));
+        }
     }
 
     #[test]

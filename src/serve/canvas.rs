@@ -225,8 +225,15 @@ fn acknowledge(s: &mut Session, v: &Value) -> Result<Value> {
 }
 
 pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
+    // The upstream persistent canvas API uses hyphenated routes and /api/canvas?name=.
+    // The live session API uses slash routes and /api/canvas?session=. Never consume the other API's body.
+    if cx.path == "/api/canvas" && cx.query.raw("session").is_some() && (cx.query.raw("name").is_some() || cx.method != Method::Get) {
+        return Some(refuse(400, "choose either a saved canvas name or a live session"));
+    }
+    let shared =
+        cx.path.starts_with("/api/canvas/") || (cx.path == "/api/canvas" && cx.method == Method::Get && cx.query.raw("session").is_some());
     // A live map cannot be replaced, deleted, re-imported or saved by a guest (or a stale single-user tab).
-    if !cx.path.starts_with("/api/canvas") {
+    if !shared {
         if matches!(cx.path, "/api/save" | "/api/area" | "/api/import" | "/api/reimport" | "/api/copy") && cx.method != Method::Get {
             let live = LIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(s) = live.as_ref().filter(|s| s.area == cx.query.text("name")) {

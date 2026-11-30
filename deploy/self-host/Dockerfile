@@ -11,7 +11,7 @@ FROM rust:1-bookworm AS build
 ARG WEB_REPO=https://github.com/plenarius/nwn-landscaper-web.git
 # The editor of the same release as this engine: both repositories are tagged vX.Y.Z together, and this is `v` and the version
 # in Cargo.toml (tests/release.rs fails when they disagree). `main` builds the editor's latest, which may not match.
-ARG WEB_REF=v0.2.2
+ARG WEB_REF=v0.8.3
 ARG NWN_NIM=2.3.2
 ARG NWN_NIM_SHA256=f6c896f2821315acc70d2dffd2b8f86f17aa4fc2a549412864c1eab37aadcb19
 RUN apt-get update && apt-get install -y --no-install-recommends cmake git ca-certificates curl unzip && rm -rf /var/lib/apt/lists/*
@@ -19,8 +19,9 @@ WORKDIR /src
 COPY . .
 RUN cargo build --release --locked -p landscaper
 # The editor: a copy of nwn-landscaper-web in this repository's root if there is one (a private fork, or a version you are
-# testing), else cloned.
-RUN if [ -f /src/landscaper-web/index.html ]; then cp -r /src/landscaper-web /web; else git clone --depth 1 --branch "$WEB_REF" "$WEB_REPO" /web; fi && rm -rf /web/.git
+# testing), else cloned; with this repository's showcase areas (File, Open a showcase).
+RUN if [ -f /src/landscaper-web/index.html ]; then cp -r /src/landscaper-web /web; else git clone --depth 1 --branch "$WEB_REF" "$WEB_REPO" /web; fi && rm -rf /web/.git \
+ && scripts/pack-showcase.sh /web
 RUN curl -sSfL -o /tmp/nim.zip "https://github.com/niv/neverwinter.nim/releases/download/${NWN_NIM}/neverwinter-x86_64-linux-gnu.zip" \
  && echo "${NWN_NIM_SHA256}  /tmp/nim.zip" | sha256sum -c - \
  && unzip -q -j /tmp/nim.zip nwn_gff -d /usr/local/bin && chmod +x /usr/local/bin/nwn_gff

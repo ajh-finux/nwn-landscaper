@@ -6,7 +6,7 @@
 //! (an unknown command, a missing argument, `--port abc`) is reported with the usage and exit status 2; a command that fails
 //! exits with 1.
 //!
-//! The game options are `--root`, `--user`, `--tlk` and `--jobs` (the same names as nwn-bake's options). Each goes before or
+//! The game options are `--root`, `--user`, `--tlk`, `--haks` and `--jobs` (nwn-bake's names, `--haks` aside). Each goes before or
 //! after the command, and wins over its environment variable (docs/CONFIGURATION.md).
 
 use std::path::PathBuf;
@@ -19,7 +19,7 @@ Research commands (for working on the Landscaper itself; they print what they fi
   generate [OUT]                       Generate the test area into OUT (default: out); also writes landscaper.hak and
                                        ls_textures.hak into the user folder's hak/
   decompile <MODEL>                    Print a game model as ASCII MDL
-  shaders <OUT>                        Write the shared hak's two shaders, as built from the game's, into OUT
+  shaders <OUT>                        Write the shared hak's three shaders, as built from the game's, into OUT
   check-tiles [LIMIT]                  Check every tile's walkmesh against the planner's work limit (default 200000)
   validate-pathnodes [TILESET]         Compare the path node table with a tileset's tiles (default ttr01)
   wok-stats <TILESET>...               Count walkmesh faces per tile of game tilesets
@@ -33,7 +33,7 @@ Debugging switches (LS_*) are listed in docs/DEBUGGING.md; the ones that are set
 
 /// Paint terrain, get a Neverwinter Nights area with its own generated tileset.
 #[derive(Parser, Debug)]
-#[command(name = "landscaper", version, about, after_help = RESEARCH, subcommand_required = true, arg_required_else_help = true)]
+#[command(name = "landscaper", version = crate::version::text(), about, after_help = RESEARCH, subcommand_required = true, arg_required_else_help = true)]
 pub struct Cli {
     /// Where the game is and how many threads to use, before or after any command.
     #[command(flatten)]
@@ -56,6 +56,11 @@ pub struct GameArgs {
     /// one .tlk in the user folder]
     #[arg(long, global = true, value_name = "TLK")]
     pub tlk: Option<String>,
+    /// The haks the editor's placeables, models, blueprints and textures come from, in the module's order (comma separated), or
+    /// `module` for the module checkout's list [default: LANDSCAPER_HAKS, then the review service's module haks on a team server,
+    /// else the list set in the editor]
+    #[arg(long, global = true, value_name = "HAKS")]
+    pub haks: Option<String>,
     /// Threads an import, an export or a check works on [default: LANDSCAPER_JOBS, then every core for an export and half the
     /// cores for the others]
     #[arg(long, global = true, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
@@ -76,14 +81,16 @@ pub enum Command {
         /// Where the import goes, and where `export <DIR>/<NAME>.json` finds it [default: the exports folder in the data folder]
         dir: Option<PathBuf>,
     },
-    /// Export a saved area (its .json): its hak into the user folder's hak/, its module into modules/
+    /// Export an area file as the editor's Export does: its hak into the user folder's hak/, its module into modules/
     Export {
-        /// The area's file, as the editor saves it
+        /// The area's file: as the editor keeps it (in the data folder's areas/, or File → Download area), or an export's
+        /// header (`<name>.json` in the exports folder)
         area: PathBuf,
     },
-    /// Check a saved area without exporting it: a summary and its warnings (the whole report with --json)
+    /// Check an area file as the editor's Check paths does: a summary and its warnings (the whole report with --json)
     Check {
-        /// The area's file, as the editor saves it
+        /// The area's file: as the editor keeps it (in the data folder's areas/, or File → Download area), or an export's
+        /// header (`<name>.json` in the exports folder)
         area: PathBuf,
         /// Print the whole report as JSON instead
         #[arg(long)]
@@ -92,6 +99,9 @@ pub enum Command {
     /// Fill the texture library
     #[command(subcommand)]
     Textures(Textures),
+    /// Install skies: sky packs, their skyboxes.2da rows and ls_skies.hak (docs/SKY-PACKS.md)
+    #[command(subcommand)]
+    Skies(Skies),
     /// Make the dev server's test module from the production module and a builder's export
     DevPack {
         /// The production module (.mod)
@@ -115,6 +125,23 @@ pub enum Command {
         id: String,
     },
 
+    /// Export a canvas of the workspace (docs/DESIGN-canvas-cut.md): every piece into one module named after it
+    #[command(hide = true)]
+    CanvasExport {
+        /// The canvas's name
+        name: String,
+        /// Only check the pieces and the routes across them
+        #[arg(long)]
+        check: bool,
+        /// Only these pieces (by name)
+        pieces: Vec<String>,
+    },
+
+    /// Print the request the editor's Export sends for an area file it saved (JSON: its query and its body in base64), for
+    /// scripts/check-editor-request.mjs
+    #[command(hide = true)]
+    EditorRequest { area: PathBuf },
+
     // The research commands: listed in RESEARCH above.
     #[command(hide = true)]
     Generate { out: Option<PathBuf> },
@@ -122,6 +149,9 @@ pub enum Command {
     Decompile { model: String },
     #[command(hide = true)]
     Shaders { out: PathBuf },
+    /// The game's stock placeables for the web demo's page (scripts/try-page.sh): models, walkmeshes, textures and their lists.
+    #[command(hide = true)]
+    DemoStock { out: PathBuf },
     #[command(hide = true)]
     CheckTiles { limit: Option<i64> },
     #[command(hide = true)]
@@ -188,7 +218,11 @@ pub fn loopback(bind: &str) -> bool {
 #[derive(Subcommand, Debug)]
 pub enum Textures {
     /// Build the starter library from the game's files
-    Init,
+    Init {
+        /// A folder of pictures named by starter id (`grassMedium.png`, PNG, TGA or DDS), read instead of the game's textures
+        #[arg(long)]
+        pictures: Option<PathBuf>,
+    },
     /// Add the game's or the haks' textures named in a JSON list
     Add {
         /// A JSON list of textures (docs/SELF-HOSTING.md, "Textures")
@@ -207,6 +241,77 @@ pub enum Textures {
     },
     /// List the library
     List,
+    /// Install a texture pack: its id in the list of packs, a URL or a .zip (docs/TEXTURE-PACKS.md)
+    Get {
+        /// A pack's id, a URL or a .zip file
+        pack: String,
+        /// The list of packs to look the id up in [default: LANDSCAPER_PACKS_URL, else the Landscaper's own]
+        #[arg(long, value_name = "URL")]
+        index: Option<String>,
+    },
+    /// List the installed texture packs and those available
+    ListPacks {
+        /// The list of packs [default: LANDSCAPER_PACKS_URL, else the Landscaper's own]
+        #[arg(long, value_name = "URL")]
+        index: Option<String>,
+    },
+    /// Remove an installed texture pack (refused while an area paints with one of its textures)
+    RemovePack {
+        /// The pack's id
+        id: String,
+        /// Remove it even so: those areas then don't export until it is installed again
+        #[arg(long)]
+        force: bool,
+    },
+    /// Make a texture pack's zip from a list of pictures (docs/TEXTURE-PACKS.md, "Making a pack")
+    Pack {
+        /// The JSON list of the pack's fields and pictures
+        list: PathBuf,
+        /// The folder the zip goes in
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+        /// An index file to add the pack to (made if missing)
+        #[arg(long, value_name = "FILE")]
+        index: Option<PathBuf>,
+    },
+}
+
+/// `landscaper skies`' commands: the installed skies.
+#[derive(Subcommand, Debug)]
+pub enum Skies {
+    /// Install a sky pack: its id in the list of packs, a URL or a .zip; its skies take free skyboxes.2da rows
+    Get {
+        /// A pack's id, a URL or a .zip file
+        pack: String,
+        /// The list of packs to look the id up in [default: LANDSCAPER_PACKS_URL, else the Landscaper's own]
+        #[arg(long, value_name = "URL")]
+        index: Option<String>,
+    },
+    /// List the installed skies with their rows, the installed sky packs and those available
+    List {
+        /// The list of packs [default: LANDSCAPER_PACKS_URL, else the Landscaper's own]
+        #[arg(long, value_name = "URL")]
+        index: Option<String>,
+    },
+    /// Remove an installed sky pack (refused while an area uses one of its skies)
+    RemovePack {
+        /// The pack's id
+        id: String,
+        /// Remove it even so: those areas then don't export until it is installed again
+        #[arg(long)]
+        force: bool,
+    },
+    /// Make a sky pack's zip from a list of models and pictures (docs/SKY-PACKS.md, "Making a pack")
+    Pack {
+        /// The JSON list of the pack's fields, files and skies
+        list: PathBuf,
+        /// The folder the zip goes in
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+        /// An index file to add the pack to (made if missing)
+        #[arg(long, value_name = "FILE")]
+        index: Option<PathBuf>,
+    },
 }
 
 #[cfg(test)]
@@ -248,7 +353,7 @@ mod tests {
         assert!(at("serve") < at("Research commands"));
         assert!(at("import") < at("Research commands") && at("export") < at("Research commands") && at("check ") < at("Research"));
         assert!(at("Research commands") < at("sim-line"));
-        for flag in ["--root", "--user", "--tlk", "--jobs"] {
+        for flag in ["--root", "--user", "--tlk", "--haks", "--jobs"] {
             at(flag);
         }
     }

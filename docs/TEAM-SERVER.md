@@ -42,8 +42,8 @@ own workspace, never there. Two things are worth knowing:
   SameSite=Strict) that applies only to reads, so the editor is read-only there (no autosave, export, check or import) with a
   "Back to mine" button. The engine holds that too: while the cookie names another workspace, it answers 403 ("`<user>`'s
   workspace is read-only here: nothing was changed") to every request but reads (`GET`, `HEAD`), going back (`POST
-  /api/view-as`) and checking paths (`POST /api/check`), whatever client sends it. Admins also read the activity log, manage
-  assignments, and may write scripts.
+  /api/view-as`) and checking paths (`POST /api/check`, `POST /api/canvas-check`), whatever client sends it. Admins also read
+  the activity log, manage assignments, and may write scripts.
 
 ## Requests from other sites
 
@@ -99,7 +99,8 @@ and is never read as empty or written over: until it is fixed, every route that 
 - A builder can also upload their own `.mod` or `.erf` and import areas from it. Those are theirs and need no assignment, but their
   names may not collide with the module's. A file is at most 150 MB, a workspace keeps at most 20 files and 500 MB of them, and
   uploads take turns: one at a time per builder, four at once in all (more answer 429).
-- **A workspace has a disk quota:** at most 100 areas (working copies, exports and imports, by name) and 5 GB, its uploads aside.
+- **A workspace has a disk quota:** at most 100 areas (working copies, exports and imports, by name; a canvas counts as one) and
+  5 GB, its uploads aside.
   A save, import, export or check that would go over is answered 413 and writes nothing. A builder makes room by deleting areas
   they no longer need (see "Deleted areas" below). Of the copies kept when a save replaces another area of the same name
   (`<name>.json.replaced-<Unix seconds>`), the newest 3 stay, and so do the newest 3 deleted copies of each name; both count
@@ -116,7 +117,8 @@ whose assignment has ended (403, as an export). It is refused with 409 while ano
 ground or objects; the answer's `used_by` names them), and when the area was saved since the version the editor holds (see
 "Requests and concurrency").
 
-- **Set aside, for an admin to bring back:** the working copy (`areas/<name>.json`) and the import (`exports/<name>.import/`
+- **Set aside, for an admin to bring back:** the working copy (`areas/<name>.json`, with its underlay picture
+  `areas/<name>.underlay`) and the import (`exports/<name>.import/`
   and its picture `exports/<name>.import.view.png`), moved as they are into `workspaces/<user>/deleted/<name>-<Unix seconds>/`,
   under the same `areas/` and `exports/` folders. The newest 3 deleted copies of each name stay.
 - **Removed, since an export makes them again:** the copy before the last save (`<name>.json.bak`), the last export
@@ -158,6 +160,28 @@ start). When the service stops answering:
 - **With no area list at all** (a new server, or `review-areas.json` removed, before the service first answers), saving a new
   area, exporting, checking and importing are refused with "the module's area list isn't available": a new area's name can't
   be checked against the module's.
+
+## Canvases
+
+A canvas ([the design](DESIGN-canvas-cut.md), [the handbook](handbook/canvases.md)) is one more item of a builder's workspace,
+next to their areas: `workspaces/<user>/canvases/<name>/`, a header (`canvas.json`) and its ground in blocks of 16 by 16 tiles.
+
+- **The same rules as an area.** It counts as one item, by its size on disk, against the quota; an admin viewing another
+  workspace reads it without changing it. Its name (1 to 7 characters) can't be an area's or a canvas's in the workspace, nor
+  an existing area's of the module.
+- **Assignments:** making, saving, checking and exporting a canvas need the builder's assignment of every existing area it is
+  built from (the imports its paint and objects use), and of every existing area a piece is named like, since its publish would
+  replace that area.
+- **Make a canvas from this area** names the first piece as the area, so a canvas made from an assigned area needs that
+  assignment to stand, as the area does; the area's working copy is not changed.
+- **Saves** send the header and only the blocks that changed, each with the version it started from, up to 48 MB a save (a
+  whole 128 by 128 canvas). A save is refused whole (409) when another tab saved any of them since. A block file that is
+  damaged stops whatever needs it, names the file, and is never written over.
+- **Export and check** (`POST /api/canvas-export`, `POST /api/canvas-check`) build each piece into one module named after the
+  canvas, in the builder's `nwn/`, as an area's export does, and take turns with the other heavy jobs.
+- **Publish, Package and Try on dev** (`/api/canvas-publish`, `/api/canvas-package`, `/api/canvas-trial`) send the pieces
+  together as one `publish-module` request, under the same assignment checks; Publish sends the pieces changed since the last
+  publish unless others are named. The editor's Publish dialog for a canvas offers all three.
 
 ## Audit log, hidden mark, notices
 

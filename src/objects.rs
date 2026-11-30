@@ -3,7 +3,7 @@
 
 //! Placeables baked into the terrain: the editor's objects, their models' triangles copied into the tiles (clipped at tile edges, each
 //! tile its share, textures referenced by name), their walkmesh footprints made ground nothing can walk on (so the path-node planner
-//! and the simulator see them), and their tops casting shadows.
+//! and the simulator see them), and their triangles casting shadows (occluders.rs).
 
 use std::sync::{Arc, RwLock};
 
@@ -18,8 +18,12 @@ pub struct Placed {
     pub positions: Vec<[f32; 3]>,
     /// Each position's texture coordinates.
     pub uvs: Vec<[f32; 2]>,
+    /// Each position's normal, turned as it stands; empty when its model gives none ([`Flat::normals`]).
+    pub normals: Vec<[f32; 3]>,
     /// (texture, first triangle, count, transparency hint).
     pub groups: Vec<(String, usize, usize, u32)>,
+    /// Each group's self-illumination colour; empty: none glows.
+    pub glow: Vec<[f32; 3]>,
     /// The triangles it covers on the ground (x, y): where it blocks walking or casts its patch.
     pub footprint: Vec<[[f32; 2]; 3]>,
     /// Its bounding box's low corner (area metres).
@@ -28,15 +32,50 @@ pub struct Placed {
     pub max: [f32; 3],
     /// Baked into the tiles (else an object: footprint only).
     pub baked: bool,
+    /// Standing on the halo, beyond the area's edge (the neighbour's): drawn in the edge scenery and casting shadows, never in a
+    /// tile or blocking.
+    pub halo: bool,
+    /// Its model and placement, for the shadow cache.
+    pub what: String,
+    /// A digest of its model's triangles, texture coordinates and textures ([`model_digest`]), for the shadow cache: the same
+    /// name may be another model after a hak changes.
+    pub model: [u8; 20],
 }
 
-fn place(o: &Object, f: &Flat) -> Placed {
+/// A digest of what of model `f` casts a shadow: its triangles, their texture coordinates, and each group's texture and
+/// transparency.
+pub fn model_digest(f: &Flat) -> [u8; 20] {
+    use sha1::Digest;
+    let mut h = sha1::Sha1::new();
+    for p in f.positions.iter().flatten() {
+        h.update(p.to_le_bytes());
+    }
+    for u in f.uvs.iter().flatten() {
+        h.update(u.to_le_bytes());
+    }
+    for ((texture, first, count), hint) in f.groups.iter().zip(&f.transparency) {
+        h.update(texture.as_bytes());
+        h.update([0]);
+        for v in [*first as u64, *count as u64, u64::from(*hint)] {
+            h.update(v.to_le_bytes());
+        }
+    }
+    h.finalize().into()
+}
+
+fn place(o: &Object, f: &Flat, model: [u8; 20]) -> Placed {
     let (s, c) = o.bearing.sin_cos();
     let at = |p: [f32; 3]| {
         let (x, y, z) = (p[0] * o.scale, p[1] * o.scale, p[2] * o.scale);
         [o.x + c * x - s * y, o.y + s * x + c * y, o.z + z]
     };
     let positions: Vec<[f32; 3]> = f.positions.iter().map(|p| at(*p)).collect();
+    // (Scaled alike every way, so only turned.)
+    let normals = if f.normals.len() == f.positions.len() {
+        f.normals.iter().map(|n| [c * n[0] - s * n[1], s * n[0] + c * n[1], n[2]]).collect()
+    } else {
+        Vec::new()
+    };
     let mut min = [f32::MAX; 3];
     let mut max = [f32::MIN; 3];
     for p in &positions {
@@ -56,7 +95,21 @@ fn place(o: &Object, f: &Flat) -> Placed {
         })
         .collect();
     let groups = f.groups.iter().zip(&f.transparency).map(|((t, a, n), h)| (t.clone(), *a, *n, *h)).collect();
-    Placed { positions, uvs: f.uvs.clone(), groups, footprint, min, max, baked: o.baked }
+    let what = format!("{}:{}:{}:{}:{}:{}", o.model, o.x, o.y, o.z, o.bearing, o.scale);
+    Placed {
+        positions,
+        uvs: f.uvs.clone(),
+        normals,
+        groups,
+        glow: f.glow.clone(),
+        footprint,
+        min,
+        max,
+        baked: o.baked,
+        halo: false,
+        what,
+        model,
+    }
 }
 
 /// The current terrain's objects placed, and an index of their footprints.
@@ -65,47 +118,16 @@ pub struct Scene {
     pub objects: Vec<Placed>,
     /// Footprint triangles by 2 m cell.
     cells: std::collections::HashMap<(i32, i32), Vec<[[f32; 2]; 3]>>,
-    /// The objects' tops on a 0.25 m grid (area metres), for shadows.
-    tops: Tops,
+    /// The baked ones' triangles, for shadows.
+    occluders: Option<crate::occluders::Occluders>,
+    /// The area's lowest ground (m): how far below an object its shadow can fall.
+    pub lowest: f32,
+    /// The models that couldn't be read (sorted, each once): their objects stand with no triangles and block nothing.
+    pub missing: Vec<String>,
     serial: u64,
 }
 
 const CELL: f32 = 2.0;
-/// The tops' grid (m).
-pub const TOP_CELL: f32 = 0.25;
-
-/// The tops' cells, from a cell beyond the area's south-west corner to one beyond its north-east one (no others are marked), as one
-/// array: the shadow maps ask hundreds of millions of times. NaN: nothing there.
-struct Tops {
-    w: i32,
-    h: i32,
-    cells: Vec<f32>,
-}
-
-impl Tops {
-    fn new([aw, ah]: [f32; 2]) -> Tops {
-        let (w, h) = ((aw / TOP_CELL).floor() as i32 + 3, (ah / TOP_CELL).floor() as i32 + 3);
-        Tops { w, h, cells: vec![f32::NAN; (w * h) as usize] }
-    }
-
-    fn index(&self, (cx, cy): (i32, i32)) -> Option<usize> {
-        let (i, j) = (cx + 1, cy + 1);
-        ((0..self.w).contains(&i) && (0..self.h).contains(&j)).then(|| (j * self.w + i) as usize)
-    }
-
-    /// Raises cell `c` to `z` (as a map entry starting at `f32::MIN`).
-    fn mark(&mut self, c: (i32, i32), z: f32) {
-        if let Some(k) = self.index(c) {
-            let e = &mut self.cells[k];
-            *e = if e.is_nan() { f32::MIN.max(z) } else { e.max(z) };
-        }
-    }
-
-    fn get(&self, c: (i32, i32)) -> Option<f32> {
-        self.index(c).map(|k| self.cells[k]).filter(|v| !v.is_nan())
-    }
-}
-
 static SCENE: RwLock<Option<Arc<Scene>>> = RwLock::new(None);
 
 /// The objects of the loaded terrain (built once per load).
@@ -117,18 +139,17 @@ pub fn scene() -> Option<Arc<Scene>> {
     if let Some(s) = SCENE.read().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().filter(|s| s.serial == hm.serial) {
         return Some(s.clone());
     }
-    let built = Arc::new(build(&hm.objects, hm.serial, area_of(&hm)).ok()?);
+    let mut built = build(&hm.objects, hm.serial, area_of(&hm), hm.halo.is_some());
+    built.lowest = hm.data.iter().copied().fold(f32::MAX, f32::min);
+    let built = Arc::new(built);
     *SCENE.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(built.clone());
     Some(built)
 }
 
-/// Whether the loaded objects' models can all be read (else the reason).
-pub fn check() -> Result<()> {
-    let Some(hm) = crate::heightmap::current() else { return Ok(()) };
-    if hm.objects.is_empty() {
-        return Ok(());
-    }
-    build(&hm.objects, hm.serial, area_of(&hm)).map(|_| ())
+/// The loaded objects' models that can't be read (sorted, each once): an area from another install or the web demo may use
+/// models this one lacks, which then block nothing and are left out of the tiles.
+pub fn missing() -> Vec<String> {
+    scene().map_or_else(Vec::new, |s| s.missing.clone())
 }
 
 /// The area's size in metres, east and north.
@@ -142,15 +163,35 @@ fn cells_between(lo: f32, hi: f32, cell: f32, size: f32) -> std::ops::RangeInclu
     ((lo.max(-cell) / cell).floor() as i32)..=((hi.min(size + cell) / cell).floor() as i32)
 }
 
-fn build(list: &[Object], serial: u64, [aw, ah]: [f32; 2]) -> Result<Scene> {
-    let game = models::game()?;
+/// `halo`: the area has one, so an object standing beyond its edge is the halo's ([`Placed::halo`]).
+/// An object whose model can't be read stays in the list as one with no triangles (the generator matches objects to the area's by
+/// index), and its model is named in [`Scene::missing`].
+fn build(list: &[Object], serial: u64, [aw, ah]: [f32; 2], halo: bool) -> Scene {
+    let game = models::game();
     let mut objects = Vec::new();
+    let mut missing = std::collections::BTreeSet::new();
     let mut cells: std::collections::HashMap<(i32, i32), Vec<[[f32; 2]; 3]>> = Default::default();
-    let mut tops = Tops::new([aw, ah]);
+    // (Each model's digest once: a forest places a few models thousands of times. The model is held, so its address isn't
+    // another's later.)
+    let mut digests: std::collections::HashMap<*const Flat, ([u8; 20], Arc<Flat>)> = Default::default();
     for o in list {
-        let p = place(o, &*models::flat(game, &o.model)?);
-        // Decoration (not solid) doesn't block walking.
-        for t in p.footprint.iter().filter(|_| o.solid) {
+        let flat = match game.as_ref().map_err(|e| anyhow::anyhow!("{e:#}")).and_then(|g| models::flat(g, &o.model)) {
+            Ok(f) => f,
+            Err(e) => {
+                if missing.insert(o.model.clone()) {
+                    eprintln!("{}: model not readable, so it blocks nothing and isn't baked ({e:#})", o.model);
+                }
+                Arc::new(Flat::default())
+            }
+        };
+        let model = digests.entry(Arc::as_ptr(&flat)).or_insert_with(|| (model_digest(&flat), flat.clone())).0;
+        let mut p = place(o, &flat, model);
+        if p.positions.is_empty() {
+            (p.min, p.max) = ([o.x, o.y, o.z], [o.x, o.y, o.z]);
+        }
+        p.halo = halo && !((0.0..=aw).contains(&o.x) && (0.0..=ah).contains(&o.y));
+        // Decoration (not solid) doesn't block walking, nor does the halo's.
+        for t in p.footprint.iter().filter(|_| o.solid && !p.halo) {
             let (x0, x1) = (t.iter().map(|q| q[0]).fold(f32::MAX, f32::min), t.iter().map(|q| q[0]).fold(f32::MIN, f32::max));
             let (y0, y1) = (t.iter().map(|q| q[1]).fold(f32::MAX, f32::min), t.iter().map(|q| q[1]).fold(f32::MIN, f32::max));
             for cy in cells_between(y0, y1, CELL, ah) {
@@ -159,46 +200,10 @@ fn build(list: &[Object], serial: u64, [aw, ah]: [f32; 2]) -> Result<Scene> {
                 }
             }
         }
-        // Tops: each triangle over the cells it covers, at its own height there (an upright face, fence boards say, along its edges).
-        // Only baked ones: an object can be moved or destroyed in play.
-        for t in p.positions.as_chunks::<3>().0.iter().filter(|_| p.baked) {
-            let mut mark = |x: f32, y: f32, z: f32| {
-                if !(-TOP_CELL..=aw + TOP_CELL).contains(&x) || !(-TOP_CELL..=ah + TOP_CELL).contains(&y) {
-                    return;
-                }
-                tops.mark(((x / TOP_CELL).floor() as i32, (y / TOP_CELL).floor() as i32), z);
-            };
-            for k in 0..3 {
-                let (a, b) = (t[k], t[(k + 1) % 3]);
-                let steps = ((b[0] - a[0]).hypot(b[1] - a[1]) / (TOP_CELL / 2.0)).ceil().max(1.0) as usize;
-                for i in 0..=steps {
-                    let f = i as f32 / steps as f32;
-                    mark(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f);
-                }
-            }
-            let det = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]);
-            if det.abs() < 1e-6 {
-                continue;
-            }
-            let (x0, x1) = (t.iter().map(|q| q[0]).fold(f32::MAX, f32::min), t.iter().map(|q| q[0]).fold(f32::MIN, f32::max));
-            let (y0, y1) = (t.iter().map(|q| q[1]).fold(f32::MAX, f32::min), t.iter().map(|q| q[1]).fold(f32::MIN, f32::max));
-            for cy in cells_between(y0, y1, TOP_CELL, ah) {
-                for cx in cells_between(x0, x1, TOP_CELL, aw) {
-                    let (x, y) = ((cx as f32 + 0.5) * TOP_CELL, (cy as f32 + 0.5) * TOP_CELL);
-                    let l1 = ((t[1][1] - t[2][1]) * (x - t[2][0]) + (t[2][0] - t[1][0]) * (y - t[2][1]))
-                        / ((t[1][1] - t[2][1]) * (t[0][0] - t[2][0]) + (t[2][0] - t[1][0]) * (t[0][1] - t[2][1]));
-                    let l2 = ((t[2][1] - t[0][1]) * (x - t[2][0]) + (t[0][0] - t[2][0]) * (y - t[2][1]))
-                        / ((t[1][1] - t[2][1]) * (t[0][0] - t[2][0]) + (t[2][0] - t[1][0]) * (t[0][1] - t[2][1]));
-                    let l3 = 1.0 - l1 - l2;
-                    if l1 >= 0.0 && l2 >= 0.0 && l3 >= 0.0 {
-                        mark(x, y, l1 * t[0][2] + l2 * t[1][2] + l3 * t[2][2]);
-                    }
-                }
-            }
-        }
         objects.push(p);
     }
-    Ok(Scene { objects, cells, tops, serial })
+    let occluders = crate::occluders::Occluders::build(&objects);
+    Scene { objects, cells, occluders, lowest: 0.0, missing: missing.into_iter().collect(), serial }
 }
 
 fn inside(t: &[[f32; 2]; 3], x: f32, y: f32) -> bool {
@@ -213,15 +218,15 @@ impl Scene {
         self.cells.get(&((x / CELL).floor() as i32, (y / CELL).floor() as i32)).is_some_and(|ts| ts.iter().any(|t| inside(t, x, y)))
     }
 
-    /// The highest object surface over (x, y), if any.
-    pub fn top(&self, x: f32, y: f32) -> Option<f32> {
-        self.tops.get(((x / TOP_CELL).floor() as i32, (y / TOP_CELL).floor() as i32))
+    /// The baked objects' triangles, for shadows (None: none baked).
+    pub fn occluders(&self) -> Option<&crate::occluders::Occluders> {
+        self.occluders.as_ref()
     }
 }
 
 /// The tag of an object-mode placeable: how a re-export finds the ones it placed.
 pub fn tag(id: u32) -> String {
-    format!("{}_p{id}", crate::generator::tileset_name())
+    format!("{}_p{id}", crate::generator::tag_prefix())
 }
 
 /// The object-mode placeables, as the toolset places a blueprint: the blueprint with their appearance, not static, at their place and
@@ -263,34 +268,82 @@ pub fn instances(game: &mg_rules::GameData) -> Result<Vec<mg_gff::Struct>> {
     Ok(out)
 }
 
-/// Clips a triangle (positions and UVs) to the square [x0, x1] x [y0, y1]; the pieces as triangles.
-pub fn clip(tri: [[f32; 3]; 3], uv: [[f32; 2]; 3], x0: f32, x1: f32, y0: f32, y1: f32) -> Vec<([[f32; 3]; 3], [[f32; 2]; 3])> {
-    type V = ([f32; 3], [f32; 2]);
-    let mut poly: Vec<V> = (0..3).map(|k| (tri[k], uv[k])).collect();
-    // Keep the side where f(p) >= 0, for each edge of the square.
-    let planes: [(usize, f32, f32); 4] = [(0, x0, 1.0), (0, x1, -1.0), (1, y0, 1.0), (1, y1, -1.0)];
-    for (axis, at, sign) in planes {
+/// A triangle's corner: its position, texture coordinates and normal.
+type Corner = ([f32; 3], [f32; 2], [f32; 3]);
+
+/// A triangle, its corners' texture coordinates and their normals (zero for a model with none: then they stay zero).
+pub type Piece = ([[f32; 3]; 3], [[f32; 2]; 3], [[f32; 3]; 3]);
+
+/// Where edge a-b crosses the plane `p[axis] = at`, on the plane exactly. The edge is taken from its lower end whichever way it is
+/// walked, so the two pieces on either side of a cut get the same point, bit for bit.
+fn crossing(a: &Corner, b: &Corner, axis: usize, at: f32) -> Corner {
+    let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+    let t = (at - a.0[axis]) / (b.0[axis] - a.0[axis]);
+    let mut p = [0.0; 3];
+    for k in 0..3 {
+        p[k] = a.0[k] + (b.0[k] - a.0[k]) * t;
+    }
+    p[axis] = at;
+    // (The normal as the texture coordinates, then made unit again: the cut's corners shade as the surface between its ends.)
+    let mut n = [0.0; 3];
+    for k in 0..3 {
+        n[k] = a.2[k] + (b.2[k] - a.2[k]) * t;
+    }
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    if len > 0.0 {
+        n = n.map(|v| v / len);
+    }
+    (p, [a.1[0] + (b.1[0] - a.1[0]) * t, a.1[1] + (b.1[1] - a.1[1]) * t], n)
+}
+
+/// The part of polygon `poly` where `(p[axis] - at) * sign >= 0`.
+fn keep(poly: &[Corner], axis: usize, at: f32, sign: f32) -> Vec<Corner> {
+    let f = |v: &Corner| (v.0[axis] - at) * sign;
+    let mut out = Vec::new();
+    for k in 0..poly.len() {
+        let (a, b) = (&poly[k], &poly[(k + 1) % poly.len()]);
+        let (fa, fb) = (f(a), f(b));
+        if fa >= 0.0 {
+            out.push(*a);
+        }
+        // (A corner on the plane is kept as it is, not crossed again.)
+        if (fa > 0.0 && fb < 0.0) || (fa < 0.0 && fb > 0.0) {
+            out.push(crossing(a, b, axis, at));
+        }
+    }
+    out
+}
+
+/// A convex polygon as triangles (a fan from its first corner).
+fn fan(poly: &[Corner]) -> Vec<Piece> {
+    (1..poly.len().saturating_sub(1))
+        .map(|k| ([poly[0].0, poly[k].0, poly[k + 1].0], [poly[0].1, poly[k].1, poly[k + 1].1], [poly[0].2, poly[k].2, poly[k + 1].2]))
+        .collect()
+}
+
+/// Clips a triangle (positions, UVs and normals) to the square [x0, x1] x [y0, y1]; the pieces as triangles.
+pub fn clip((tri, uv, nrm): Piece, x0: f32, x1: f32, y0: f32, y1: f32) -> Vec<Piece> {
+    let mut poly: Vec<Corner> = (0..3).map(|k| (tri[k], uv[k], nrm[k])).collect();
+    for (axis, at, sign) in [(0, x0, 1.0), (0, x1, -1.0), (1, y0, 1.0), (1, y1, -1.0)] {
         if poly.is_empty() {
             break;
         }
-        let f = |v: &V| (v.0[axis] - at) * sign;
-        let mut out = Vec::new();
-        for k in 0..poly.len() {
-            let (a, b) = (&poly[k], &poly[(k + 1) % poly.len()]);
-            let (fa, fb) = (f(a), f(b));
-            if fa >= 0.0 {
-                out.push(*a);
-            }
-            if (fa >= 0.0) != (fb >= 0.0) {
-                let t = fa / (fa - fb);
-                let lerp3 = |p: [f32; 3], q: [f32; 3]| [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t];
-                let lerp2 = |p: [f32; 2], q: [f32; 2]| [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
-                out.push((lerp3(a.0, b.0), lerp2(a.1, b.1)));
-            }
-        }
-        poly = out;
+        poly = keep(&poly, axis, at, sign);
     }
-    (1..poly.len().saturating_sub(1)).map(|k| ([poly[0].0, poly[k].0, poly[k + 1].0], [poly[0].1, poly[k].1, poly[k + 1].1])).collect()
+    fan(&poly)
+}
+
+/// Splits a triangle at height `z`: the pieces below and those above. A triangle on one side is that side's whole; the pieces of
+/// one that crosses share their cut edge's points exactly, so nothing opens between them.
+pub fn split_at_height((tri, uv, nrm): Piece, z: f32) -> (Vec<Piece>, Vec<Piece>) {
+    if tri.iter().all(|p| p[2] <= z) {
+        return (vec![(tri, uv, nrm)], Vec::new());
+    }
+    if tri.iter().all(|p| p[2] >= z) {
+        return (Vec::new(), vec![(tri, uv, nrm)]);
+    }
+    let poly: Vec<Corner> = (0..3).map(|k| (tri[k], uv[k], nrm[k])).collect();
+    (fan(&keep(&poly, 2, z, -1.0)), fan(&keep(&poly, 2, z, 1.0)))
 }
 
 #[cfg(test)]
@@ -298,41 +351,82 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_tops_grid_keeps_the_highest_mark_of_each_cell_within_a_cell_of_the_area() {
-        let mut tops = Tops::new([20.0, 10.0]);
-        assert_eq!(tops.get((3, 4)), None);
-        tops.mark((3, 4), 1.5);
-        tops.mark((3, 4), 0.5);
-        assert_eq!(tops.get((3, 4)), Some(1.5));
-        // A cell beyond each corner is on the grid; further is not, and isn't marked.
-        for c in [(-1, -1), (81, 41)] {
-            tops.mark(c, -2.0);
-            assert_eq!(tops.get(c), Some(-2.0));
-        }
-        tops.mark((82, 0), 1.0);
-        assert_eq!((tops.get((82, 0)), tops.get((-2, 0))), (None, None));
-        // A NaN height marks the cell as a map entry starting at f32::MIN would.
-        tops.mark((5, 5), f32::NAN);
-        assert_eq!(tops.get((5, 5)), Some(f32::MIN));
+    fn a_model_s_digest_changes_with_what_casts_its_shadow() {
+        let f = Flat {
+            mesh: nwn_bake::Flat {
+                positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 2.0]],
+                uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                groups: vec![("leaves".into(), 0, 1)],
+                transparency: vec![0],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let base = model_digest(&f);
+        assert_eq!(base, model_digest(&f.clone()));
+        let changed = |change: &dyn Fn(&mut Flat)| {
+            let mut g = f.clone();
+            change(&mut g);
+            model_digest(&g)
+        };
+        assert_ne!(base, changed(&|g| g.positions[2][2] = 3.0), "a corner moved");
+        assert_ne!(base, changed(&|g| g.uvs[1][0] = 0.5), "its texture coordinates");
+        assert_ne!(base, changed(&|g| g.groups[0].0 = "bark".into()), "its texture");
+        assert_ne!(base, changed(&|g| g.transparency[0] = 1), "its transparency");
+    }
+
+    #[test]
+    fn an_object_whose_model_can_t_be_read_stands_with_no_triangles_and_blocks_nothing() {
+        let o = |model: &str, x: f32| Object {
+            model: model.into(),
+            x,
+            y: 5.0,
+            z: 0.0,
+            bearing: 0.0,
+            scale: 1.0,
+            solid: true,
+            baked: true,
+            appearance: None,
+            id: None,
+        };
+        let list = [o("ls_no_such_mdl", 5.0), o("ls_no_such_mdl", 15.0), o("ls_nor_this_one", 25.0)];
+        let scene = build(&list, 0, [30.0, 10.0], false);
+        // (Kept in the list: the generator matches objects to the area's by index.)
+        assert_eq!(scene.objects.len(), 3);
+        assert!(scene.objects.iter().all(|p| p.positions.is_empty() && p.footprint.is_empty()));
+        assert_eq!(scene.objects[1].min, [15.0, 5.0, 0.0]);
+        assert_eq!(scene.missing, ["ls_no_such_mdl", "ls_nor_this_one"]);
+        assert!(!scene.blocks(5.0, 5.0));
     }
 
     #[test]
     fn a_triangle_across_a_tile_edge_is_split_between_the_tiles() {
         let tri = [[8.0, 2.0, 0.0], [12.0, 2.0, 1.0], [8.0, 6.0, 0.0]];
         let uv = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
-        let area = |ps: &[([[f32; 3]; 3], [[f32; 2]; 3])]| {
+        // (Normals: west at the first corner, east at the second.)
+        let nrm = [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let area = |ps: &[Piece]| {
             ps.iter()
-                .map(|(t, _)| ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1])).abs() / 2.0)
+                .map(|(t, ..)| ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1])).abs() / 2.0)
                 .sum::<f32>()
         };
-        let left = clip(tri, uv, 0.0, 10.0, 0.0, 10.0);
-        let right = clip(tri, uv, 10.0, 20.0, 0.0, 10.0);
+        let left = clip((tri, uv, nrm), 0.0, 10.0, 0.0, 10.0);
+        let right = clip((tri, uv, nrm), 10.0, 20.0, 0.0, 10.0);
         assert!((area(&left) + area(&right) - 8.0).abs() < 1e-4);
         // Past x = 10: the corner (10, 2), (12, 2), (10, 4).
         assert!((area(&right) - 2.0).abs() < 1e-4);
-        // The cut's height and UV are interpolated.
-        let cut =
-            right.iter().flat_map(|(t, u)| t.iter().zip(u)).find(|(p, _)| (p[0] - 10.0).abs() < 1e-5 && (p[1] - 2.0).abs() < 1e-5).unwrap();
-        assert!((cut.0[2] - 0.5).abs() < 1e-5 && (cut.1[0] - 0.5).abs() < 1e-5);
+        // The cut's height, UV and normal are interpolated, the normal made unit again. Halfway from west to east it is zero, and
+        // stays zero rather than pointing anywhere.
+        let cut = right
+            .iter()
+            .flat_map(|(t, u, n)| t.iter().zip(u).zip(n))
+            .find(|((p, _), _)| (p[0] - 10.0).abs() < 1e-5 && (p[1] - 2.0).abs() < 1e-5)
+            .unwrap();
+        assert!((cut.0.0[2] - 0.5).abs() < 1e-5 && (cut.0.1[0] - 0.5).abs() < 1e-5);
+        assert_eq!(*cut.1, [0.0; 3]);
+        // Where (10, 4) cuts edge 1-2: from east (1, 0, 0) halfway to up (0, 0, 1), made unit.
+        let far = right.iter().flat_map(|(t, _, n)| t.iter().zip(n)).find(|(p, _)| (p[1] - 4.0).abs() < 1e-5).unwrap().1;
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((far[0] - h).abs() < 1e-5 && far[1].abs() < 1e-6 && (far[2] - h).abs() < 1e-5, "{far:?}");
     }
 }

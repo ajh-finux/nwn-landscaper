@@ -279,6 +279,8 @@ fn routes() -> Vec<(&'static str, &'static str, Vec<u8>)> {
         p("POST", "/api/package?name={}"),
         p("POST", "/api/version?name={}"),
         p("POST", "/api/pick-texture?name={}&x=1&y=1"),
+        p("POST", "/api/textures/packs/install?id={}"),
+        p("POST", "/api/textures/packs/remove?id={}"),
         ("POST", "/api/upload?file={}", b"MOD V1.0".to_vec()),
         ("POST", "/api/upload?file={}.mod", b"MOD V1.0".to_vec()),
         p("POST", "/api/upload-delete?file={}"),
@@ -304,8 +306,19 @@ fn routes() -> Vec<(&'static str, &'static str, Vec<u8>)> {
         p("POST", "/api/assignments/revoke?user={}&area={}"),
         p("POST", "/api/view-as?user={}"),
         p("GET", "/api/area?name={}"),
+        ("POST", "/api/canvas-new?name={}", br#"{"name":"x","tiles":3}"#.to_vec()),
+        ("POST", "/api/canvas-new?name=okcanv", br#"{"name":"okcanv","tiles":3,"palette":["@import:@NAME@"]}"#.to_vec()),
+        p("GET", "/api/canvas?name={}"),
+        p("GET", "/api/canvas-block?name={}&block=b00_00"),
+        p("GET", "/api/canvas-block?name=okcanv&block={}"),
+        ("PUT", "/api/canvas-save?name={}", b"{}".to_vec()),
+        ("PUT", "/api/canvas-save?name=okcanv", br#"{"blocks":[{"block":"@NAME@","base":"none","heights":"","paint":""}]}"#.to_vec()),
+        ("DELETE", "/api/canvas?name={}", br#"{"base":"none"}"#.to_vec()),
         p("DELETE", "/api/area?name={}&base=none"),
         p("GET", "/api/originals?name={}"),
+        ("PUT", "/api/underlay?name={}", b"\x89PNG\r\n\x1a\n".to_vec()),
+        p("GET", "/api/underlay?name={}"),
+        p("DELETE", "/api/underlay?name={}"),
         p("GET", "/api/package-download?name={}&whole=1"),
         p("GET", "/api/import/{}"),
         p("GET", "/api/import-file/{}/decal_a.png"),
@@ -454,6 +467,28 @@ fn a_failed_export_leaves_the_last_exports_files_as_they_were() {
         assert_eq!(&std::fs::read(exports.join(f)).unwrap(), d, "{f}: the failed export's version was left as the last export");
     }
     assert!(!exports.join("okarea.materials").exists(), "a file the last export didn't have isn't left either");
+}
+
+#[test]
+fn a_checkout_of_the_editor_gets_the_source_trees_showcase_and_a_packed_one_its_own() {
+    let s = Server::start("showcase", &[], false);
+    let host = format!("127.0.0.1:{}", s.port);
+    let get = |path: &str| s.exchange("GET", path, &[("Host", &host)], b"");
+    // A checkout has no showcase/: the source tree's docs/assets/showcase answers (`cargo run`, the tests' own build).
+    let ours = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/assets/showcase/index.json")).unwrap();
+    let (status, _, body) = get("/showcase/index.json");
+    assert_eq!((status, body.as_str()), (200, ours.as_str()));
+    let entries: serde_json::Value = serde_json::from_str(&ours).unwrap();
+    let still = entries[0]["still"].as_str().unwrap();
+    let (status, head, _) = get(&format!("/showcase/{still}"));
+    assert_eq!(status, 200);
+    assert!(head.contains("content-type: image/webp"), "{head}");
+    assert_eq!(get("/showcase/../Cargo.toml").0, 403, "nothing outside the showcase");
+    // A packed editor's own showcase/ wins (scripts/pack-showcase.sh put it there).
+    std::fs::create_dir_all(s.root.join("web/showcase")).unwrap();
+    std::fs::write(s.root.join("web/showcase/index.json"), "[]").unwrap();
+    assert_eq!(get("/showcase/index.json").2, "[]");
+    assert_eq!(get(&format!("/showcase/{still}")).0, 404, "never half of one and half of the other");
 }
 
 #[test]
@@ -705,6 +740,33 @@ fn a_hung_review_service_costs_one_call_and_new_names_are_refused_without_its_li
 }
 
 #[test]
+fn an_import_whose_note_is_damaged_still_needs_its_assignment() {
+    let env = [("LANDSCAPER_AUTH", "headers"), ("LANDSCAPER_ALLOWED_GROUPS", "*"), ("LANDSCAPER_INSECURE", "1")];
+    let s = Server::start("import-note", &env, true);
+    let bob = |method: &str, target: &str| {
+        s.raw(method, target, &[("Host", "landscaper.test"), ("X-Landscaper", "1"), ("X-Forwarded-User", "bob")], b"")
+    };
+    // bob's import of town, as `twn`, and no assignment of town.
+    let import = s.data().join("workspaces/bob/exports/twn.import");
+    std::fs::create_dir_all(&import).unwrap();
+    std::fs::write(import.join("area.are"), b"ARE V3.2").unwrap();
+    let note = import.join("source.json");
+    std::fs::write(&note, r#"{"area":"town","by":"bob","at":1}"#).unwrap();
+    let (st, b) = bob("GET", "/api/originals?name=twn");
+    assert!(st == 403 && b.contains("your assignment of town has ended"), "{st} {b}");
+    // The note cut off: before, it read as "not an import", the area passed as bob's own, and his delete took the import.
+    let cut = br#"{"area":"to"#;
+    std::fs::write(&note, cut).unwrap();
+    let (st, b) = bob("GET", "/api/originals?name=twn");
+    assert!(st == 403 && b.contains("twn.import/source.json doesn't parse"), "{st} {b}");
+    let (st, b) = bob("DELETE", "/api/area?name=twn&base=none");
+    assert!(st == 400 && b.contains("twn.import/source.json doesn't parse") && !b.contains("workspaces/"), "{st} {b}");
+    assert!(import.join("area.are").exists(), "the import is still there");
+    assert_eq!(std::fs::read(&note).unwrap(), cut, "and its note as it was");
+    assert!(!s.data().join("workspaces/bob/deleted").exists());
+}
+
+#[test]
 fn a_damaged_assignments_file_is_never_read_as_empty_or_written_over() {
     let env = [
         ("LANDSCAPER_AUTH", "headers"),
@@ -787,6 +849,30 @@ fn overlapping_saves_of_one_area_never_lose_it() {
 }
 
 #[test]
+fn a_saved_area_or_last_export_that_cant_be_read_is_never_written_over() {
+    let s = Server::start("unreadable", &[], false);
+    let (areas, exports) = (s.data().join("areas"), s.data().join("exports"));
+    let save = |body: &[u8]| s.editor("PUT", "/api/save?name=delta", &[], body);
+    assert_eq!(save(&area_json("delta", 10, Some("one"))).0, 200);
+    // A saved copy that can't be read (a folder where the file is): the save is refused, and nothing replaces it.
+    std::fs::remove_file(areas.join("delta.json")).unwrap();
+    std::fs::create_dir(areas.join("delta.json")).unwrap();
+    let (st, b) = save(&area_json("delta", 11, Some("one")));
+    assert_ne!(st, 200, "{b}");
+    assert!(b.contains("delta's saved copy (delta.json) can't be read") && b.contains("nothing was saved"), "{b}");
+    assert!(areas.join("delta.json").is_dir() && !areas.join("delta.json.bak").exists());
+    // A last export that doesn't parse: the export is refused before it writes anything, the header left as it was.
+    std::fs::create_dir_all(&exports).unwrap();
+    std::fs::write(exports.join("delta.json"), "{\"name\": \"delta\", \"ent").unwrap();
+    let body = export_body(&vec![0u8; 49 * 49 * 4], &serde_json::json!({ "palette": [], "objects": [] }));
+    let (st, b) = s.editor("POST", "/api/export?name=delta&tiles=3", &[], &body);
+    assert_ne!(st, 200, "{b}");
+    assert!(b.contains("delta's last export (delta.json in its exports) doesn't parse") && b.contains("nothing was exported"), "{b}");
+    assert_eq!(std::fs::read(exports.join("delta.json")).unwrap(), b"{\"name\": \"delta\", \"ent");
+    assert!(!exports.join("delta.f32").exists());
+}
+
+#[test]
 fn a_new_area_never_replaces_one_of_the_same_name_unless_asked() {
     let s = Server::start("new-area", &[], false);
     let areas = s.data().join("areas");
@@ -829,6 +915,38 @@ fn a_new_area_never_replaces_one_of_the_same_name_unless_asked() {
     // (The listing shows the area once, none of its kept copies.)
     let (_, list) = s.editor("GET", "/api/areas", &[], b"");
     assert_eq!(list.matches(r#""name":"alpha""#).count(), 1, "{list}");
+}
+
+#[test]
+fn the_area_list_says_which_files_it_leaves_out_and_why() {
+    let s = Server::start("unlisted", &[], false);
+    let areas = s.data().join("areas");
+    std::fs::create_dir_all(&areas).unwrap();
+    std::fs::write(areas.join("bay.json"), area_json("bay", 4, None)).unwrap();
+    std::fs::write(areas.join("showcanyon.json"), area_json("showcanyon", 4, None)).unwrap();
+    std::fs::write(areas.join("broken.json"), b"{\"name\":\"broken\",").unwrap();
+    std::fs::write(areas.join("copy.json"), area_json("bay", 4, None)).unwrap();
+    // (Not .json: neither listed nor said.)
+    for other in ["bay.json.bak", "notes.txt", "showcanyon.json.bak"] {
+        std::fs::write(areas.join(other), b"x").unwrap();
+    }
+    for _ in 0..2 {
+        let (st, list) = s.editor("GET", "/api/areas", &[], b"");
+        assert_eq!(st, 200, "{list}");
+        let v: serde_json::Value = serde_json::from_str(&list).unwrap();
+        let names: Vec<&str> = v["areas"].as_array().unwrap().iter().filter_map(|a| a["name"].as_str()).collect();
+        assert_eq!(names, ["bay"], "{list}");
+        let files: Vec<&str> = v["unlisted"].as_array().unwrap().iter().filter_map(|u| u["file"].as_str()).collect();
+        assert_eq!(files, ["broken.json", "copy.json", "showcanyon.json"], "{list}");
+        let why = |f: &str| v["unlisted"].as_array().unwrap().iter().find(|u| u["file"] == f).unwrap()["why"].as_str().unwrap().to_string();
+        assert!(why("showcanyon.json").contains(r#""showcanyon" is longer than 9 characters"#), "{list}");
+        assert!(why("broken.json").starts_with("it isn't valid JSON"), "{list}");
+        assert!(why("copy.json").contains("rename it bay.json"), "{list}");
+        // (Only file names: no folder of the server's.)
+        assert!(!list.contains(&*s.data().to_string_lossy()), "{list}");
+    }
+    // What the list leaves out can't be opened either.
+    assert_eq!(s.editor("GET", "/api/area?name=showcanyon", &[], b"").0, 404);
 }
 
 /// The most the server takes in a body that holds an area (serve.rs `body_max::AREA`).
@@ -1140,6 +1258,13 @@ fn the_review_services_area_list_outlives_a_restart_while_it_is_down() {
     // The server restarts while the service is down (it answers 503).
     let down = Review::start("", Duration::ZERO);
     let s = s.restart(&env(down.url.as_str()), true);
+    // Its start's call for the list, on a thread of its own: requests don't wait for it while there is a kept list, so it
+    // may land after them (it did on Windows).
+    let started = Instant::now();
+    while down.fetches() == 0 {
+        assert!(started.elapsed() < Duration::from_secs(30), "the restarted server never asked the service for its list");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     // Before: every new name was refused ("the module's area list isn't available") until the service came back.
     let (st, b) = save(&s, "meadow");
     assert_eq!(st, 200, "{b}");
@@ -1150,7 +1275,7 @@ fn the_review_services_area_list_outlives_a_restart_while_it_is_down() {
     assert_eq!(st, 200, "{b}");
     assert!(b.contains(r#""area":"chess""#), "{b}");
     // The failure memory still holds: one call to the service that is down, not one a request.
-    assert_eq!(down.fetches(), 1);
+    assert_eq!(down.fetches(), 1, "the start's call and no other");
 }
 
 #[test]
@@ -1273,6 +1398,49 @@ fn deleting_an_area_sets_it_aside_removes_its_export_and_frees_its_name() {
         assert_eq!(delete("town", &v).0, 200);
     }
     assert_eq!(names_in(&deleted).iter().filter(|n| n.starts_with("town-")).count(), 4);
+}
+
+#[test]
+fn an_underlay_is_kept_beside_its_area_set_aside_with_it_and_not_taken_over_by_a_new_area_of_its_name() {
+    let s = Server::start("underlay", &[], false);
+    let areas = s.data().join("areas");
+    let png = b"\x89PNG\r\n\x1a\n picture".to_vec();
+    // Refused: an area that isn't saved, and anything that isn't a picture (a page, whatever type it claims).
+    let (st, b) = s.editor("PUT", "/api/underlay?name=town", &[], &png);
+    assert!(st == 404 && b.contains("save it first"), "{st}: {b}");
+    let (st, b) = s.editor("PUT", "/api/save?name=town&new=1", &[], &area_json("town", 5, Some("t1")));
+    assert_eq!(st, 200, "{b}");
+    let (st, b) = s.editor("PUT", "/api/underlay?name=town", &[("Content-Type", "image/png")], b"<html><script>alert(1)</script>");
+    assert_eq!(st, 415, "{b}");
+    assert_eq!(s.editor("GET", "/api/underlay?name=town", &[], b"").0, 404);
+    // Kept, and answered as the type its bytes are.
+    assert_eq!(s.editor("PUT", "/api/underlay?name=town", &[], &png).0, 200);
+    let host = format!("127.0.0.1:{}", s.port);
+    let (st, head, body) = s.exchange("GET", "/api/underlay?name=town", &[("Host", &host), ("X-Landscaper", "1")], b"");
+    // (`exchange` reads the body as text, so only its ASCII end is compared; the bytes kept are compared below.)
+    let length = format!("content-length: {}", png.len());
+    assert!(st == 200 && head.contains("content-type: image/png") && head.contains(&length) && body.ends_with(" picture"), "{st} {head}");
+    assert_eq!(std::fs::read(areas.join("town.underlay")).unwrap(), png);
+    // Removed, and put back.
+    assert_eq!(s.editor("DELETE", "/api/underlay?name=town", &[], b"").0, 200);
+    assert!(!areas.join("town.underlay").exists());
+    assert_eq!(s.editor("PUT", "/api/underlay?name=town", &[], &png).0, 200);
+    // Saving the area again keeps it; a new area that replaces town doesn't take it over.
+    assert_eq!(s.editor("PUT", "/api/save?name=town", &[], &area_json("town", 6, Some("t1"))).0, 200);
+    assert!(areas.join("town.underlay").exists());
+    let (st, b) = s.editor("PUT", "/api/save?name=town&new=1&replace=1", &[], &area_json("town", 5, Some("t2")));
+    assert_eq!(st, 200, "{b}");
+    assert!(!areas.join("town.underlay").exists());
+    // Deleting an area sets its underlay aside with its working copy.
+    assert_eq!(s.editor("PUT", "/api/underlay?name=town", &[], &png).0, 200);
+    let (_, b) = s.editor("PUT", "/api/save?name=town", &[], &area_json("town", 7, Some("t2")));
+    let version = saved_version(&b);
+    let (st, b) = s.editor("DELETE", &format!("/api/area?name=town&base={version}"), &[], b"");
+    assert_eq!(st, 200, "{b}");
+    let deleted = s.data().join("deleted");
+    let aside = deleted.join(&names_in(&deleted)[0]);
+    assert_eq!(names_in(&aside.join("areas")), ["town.json", "town.underlay"]);
+    assert!(!areas.join("town.underlay").exists());
 }
 
 #[test]
@@ -1443,7 +1611,14 @@ fn module_catalog_is_scoped_read_only_and_revision_checked() {
 fn shared_canvas_orders_deduplicates_guards_saves_and_reconnects() {
     use serde_json::{Value, json};
     let server = Server::start("shared-canvas", &[], false);
-    let snapshot = json!({"name":"shared","tiles":1,"heights":"","created":"canvas","objects":[]});
+    let metadata = json!({
+        "groups":[{"id":"building","members":["object:1","thing:2"]}],
+        "paintCurves":[{"id":"road","anchors":[{"x":2,"y":3}],"runs":[[7,1,0]]}],
+        "originals":{"removed":["WaypointList:0:old"],"moved":{},"edited":{}},
+        "blend":"AX8=", "band":{"heights":"AA=="}
+    });
+    let mut snapshot = json!({"name":"shared","tiles":1,"heights":"","created":"canvas","objects":[]});
+    snapshot.as_object_mut().unwrap().extend(metadata.as_object().unwrap().clone());
     let post = |path: &str, token: &str, v: Value| {
         let (code, body) = server.editor("POST", path, &[("X-Canvas-Token", token)], v.to_string().as_bytes());
         (code, serde_json::from_str::<Value>(&body).unwrap())
@@ -1452,6 +1627,22 @@ fn shared_canvas_orders_deduplicates_guards_saves_and_reconnects() {
     assert_eq!(code, 200, "{start}");
     let id = start["session"].as_str().unwrap();
     let host = start["token"].as_str().unwrap();
+    // The live session must not swallow a persistent canvas request, nor allow its token to select another API.
+    let canvas_header = json!({"name":"world","tiles":3,"ground":2.0,"pieces":[]});
+    let (status, body) = server.editor("POST", "/api/canvas-new?name=world", &[], canvas_header.to_string().as_bytes());
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = server.editor("GET", "/api/canvas?name=world", &[], &[]);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["header"]["name"], "world");
+    let (status, body) = server.editor("GET", "/api/canvases", &[], &[]);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["canvases"][0]["name"], "world");
+    let ambiguous = format!("/api/canvas?name=world&session={id}");
+    assert_eq!(server.editor("GET", &ambiguous, &[("X-Canvas-Token", host)], &[]).0, 400);
+    assert_eq!(server.editor("DELETE", &ambiguous, &[("X-Canvas-Token", host)], b"{}").0, 400);
+    let own_host = format!("127.0.0.1:{}", server.port);
+    assert_eq!(server.raw("GET", "/api/canvas?name=world", &[("Host", &own_host)], b"").0, 403);
+    assert_eq!(server.raw("GET", &format!("/api/canvas?session={id}"), &[("Host", &own_host), ("X-Canvas-Token", host)], b"").0, 403);
     let path = |route: &str| format!("/api/canvas{route}?session={id}");
     let (code, guest) = post(&path("/join"), "", json!({"name":"guest"}));
     assert_eq!(code, 200);
@@ -1491,7 +1682,8 @@ fn shared_canvas_orders_deduplicates_guards_saves_and_reconnects() {
     assert_eq!(server.editor("GET", &path("/wake"), &[("X-Canvas-Token", guest)], &[]).0, 409);
     assert_eq!(server.editor("GET", &path("/wake"), &[("X-Canvas-Token", host)], &[]).0, 200);
 
-    let updated = json!({"name":"shared","tiles":1,"heights":"","created":"canvas","objects":[{"id":1,"x":2,"y":3}]});
+    let mut updated = snapshot.clone();
+    updated["objects"] = json!([{"id":1,"x":2,"y":3}]);
     let ack = json!({"seq":1,"changed":true,"snapshot":updated,"result":{"changed":true},"patch":{"objects":updated["objects"]}});
     assert_eq!(post(&path("/ack"), guest, ack.clone()).0, 409);
     assert_eq!(post(&path("/ack"), host, json!({"seq":2})).0, 409);
@@ -1516,4 +1708,122 @@ fn shared_canvas_orders_deduplicates_guards_saves_and_reconnects() {
     assert_eq!(code, 200);
     assert_eq!(serde_json::from_str::<Value>(&saved).unwrap(), updated);
     assert_eq!(server.editor("GET", &format!("/api/canvas?session={id}"), &[("X-Canvas-Token", guest)], &[]).0, 409);
+}
+
+/// A pack of one texture (`tpMoss`) and the index listing it, made by `landscaper textures pack` in `dir`; the index's path.
+fn sample_pack(dir: &Path) -> PathBuf {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    let file = std::io::BufWriter::new(std::fs::File::create(dir.join("moss.png")).unwrap());
+    let mut e = png::Encoder::new(file, 64, 64);
+    e.set_color(png::ColorType::Rgb);
+    e.set_depth(png::BitDepth::Eight);
+    e.write_header().unwrap().write_image_data(&[90u8; 64 * 64 * 3]).unwrap();
+    std::fs::write(
+        dir.join("list.json"),
+        r#"{ "id": "test-pack", "version": "1", "name": "Test pack", "licence": "CC0-1.0", "prefix": "tp",
+             "textures": [{ "id": "tpMoss", "name": "Moss", "category": "Grass", "picture": "moss.png" }] }"#,
+    )
+    .unwrap();
+    let index = dir.join("out/index.json");
+    let made = Command::new(env!("CARGO_BIN_EXE_landscaper"))
+        .args(["textures", "pack"])
+        .arg(dir.join("list.json"))
+        .arg("--out")
+        .arg(dir.join("out"))
+        .arg("--index")
+        .arg(&index)
+        .env("XDG_DATA_HOME", dir.join("xdg"))
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    index
+}
+
+#[test]
+fn on_a_team_server_only_admins_install_or_remove_texture_packs() {
+    let src = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("serve_guard-packsrc-{}", std::process::id()));
+    let index = sample_pack(&src);
+    let env = [
+        ("LANDSCAPER_AUTH", "headers"),
+        ("LANDSCAPER_ALLOWED_GROUPS", "*"),
+        ("LANDSCAPER_ADMIN_USERS", "alice"),
+        ("LANDSCAPER_ADMIN_GROUPS", "none"),
+        ("LANDSCAPER_PUBLIC_HOST", "landscaper.test"),
+        ("LANDSCAPER_INSECURE", "1"),
+        ("LANDSCAPER_PACKS_URL", index.to_str().unwrap()),
+    ];
+    let s = Server::start("packs", &env, true);
+    let as_user = |user: &str, method: &str, target: &str| {
+        s.raw(method, target, &[("Host", "landscaper.test"), ("X-Landscaper", "1"), ("X-Forwarded-User", user)], b"")
+    };
+    let catalog = || std::fs::read_to_string(s.data().join("textures/catalog.json")).unwrap();
+    // A builder sees what is on offer (not where it downloads from), and may change nothing.
+    let (st, b) = as_user("bob", "GET", "/api/textures/packs");
+    assert_eq!(st, 200, "{b}");
+    assert!(b.contains(r#""manage":false"#) && b.contains(r#""id":"test-pack""#) && !b.contains(r#""url""#), "{b}");
+    for route in ["/api/textures/packs/install?id=test-pack", "/api/textures/packs/remove?id=test-pack"] {
+        let (st, b) = as_user("bob", "POST", route);
+        assert_eq!(st, 403, "{route}: {b}");
+    }
+    assert!(!catalog().contains("tpMoss"));
+    // The admin installs it, in the background, and the job says when it is done.
+    let (st, b) = as_user("alice", "POST", "/api/textures/packs/install?id=test-pack");
+    assert_eq!(st, 202, "{b}");
+    let started = Instant::now();
+    let job = loop {
+        let (_, b) = as_user("alice", "GET", "/api/textures/packs/job");
+        if b.contains(r#""running":false"#) {
+            break b;
+        }
+        assert!(started.elapsed() < Duration::from_secs(60), "the install didn't end: {b}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(job.contains(r#""step":"done""#) && job.contains(r#""name":"Test pack""#), "{job}");
+    assert!(catalog().contains("tpMoss") && s.data().join("textures/tpMoss_128.png").is_file());
+    // A pack the index doesn't list can't be asked for.
+    assert_eq!(as_user("alice", "POST", "/api/textures/packs/install?id=..%2F..%2Fetc").0, 400);
+    assert_eq!(as_user("alice", "POST", "/api/textures/packs/install?id=not-listed").0, 404);
+    // Still refused to the builder; removed by the admin.
+    assert_eq!(as_user("bob", "POST", "/api/textures/packs/remove?id=test-pack").0, 403);
+    let (st, b) = as_user("alice", "POST", "/api/textures/packs/remove?id=test-pack");
+    assert_eq!(st, 200, "{b}");
+    assert!(!catalog().contains("tpMoss") && !s.data().join("textures/tpMoss.png").exists());
+    let _ = std::fs::remove_dir_all(&src);
+}
+
+#[test]
+fn the_editors_waiting_changelog_entries_are_listed_for_its_version() {
+    let s = Server::start("changes", &[], false);
+    assert_eq!(s.editor("GET", "/changelog.d/", &[], b""), (200, r#"{"fragments":[]}"#.into()), "no changelog.d/");
+    let dir = s.root.join("web/changelog.d");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["light.md", "dig.md", ".markdownlint.jsonc"] {
+        std::fs::write(dir.join(f), "- x\n").unwrap();
+    }
+    assert_eq!(s.editor("GET", "/changelog.d/", &[], b""), (200, r#"{"fragments":["dig.md","light.md"]}"#.into()));
+    assert_eq!(s.editor("GET", "/changelog.d", &[], b"").0, 200);
+    // The entries themselves are files of the editor like any other.
+    assert_eq!(s.editor("GET", "/changelog.d/dig.md", &[], b""), (200, "- x\n".into()));
+}
+
+/// The Ambience palette (`/api/particles`) is the pack the export bakes from: the one built into the program, with no pack folder
+/// beside it and none named, unless `LANDSCAPER_PARTICLES` names another.
+#[test]
+fn the_particle_route_serves_the_built_in_pack_unless_another_is_named() {
+    let exe = Path::new(env!("CARGO_BIN_EXE_landscaper"));
+    assert!(!exe.parent().unwrap().join("packs").exists(), "a packs folder beside the program");
+    let s = Server::start("particles", &[], false);
+    let (status, body) = s.editor("GET", "/api/particles", &[], b"");
+    assert_eq!(status, 200, "{body}");
+    let pack: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(pack["kinds"].as_array().map(Vec::len), Some(11), "{body}");
+    drop(s);
+    let other = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ambience-pack");
+    let s = Server::start("particles-named", &[("LANDSCAPER_PARTICLES", other.to_str().unwrap())], false);
+    let (status, body) = s.editor("GET", "/api/particles", &[], b"");
+    assert_eq!(status, 200, "{body}");
+    let pack: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let ids: Vec<&str> = pack["kinds"].as_array().unwrap().iter().filter_map(|k| k["id"].as_str()).collect();
+    assert_eq!(ids, ["mist", "fireflies", "motes"]);
 }

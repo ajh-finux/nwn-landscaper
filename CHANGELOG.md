@@ -3,7 +3,593 @@
 All notable changes to the Landscaper engine; the editor's are in
 [nwn-landscaper-web's CHANGELOG.md](https://github.com/plenarius/nwn-landscaper-web/blob/main/CHANGELOG.md). Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a minor version may change the commands, the HTTP API between the engine
-and the editor, or the files it writes. [nwn-bake](https://github.com/plenarius/nwn-bake) has its own changelog.
+and the editor, or the files it writes. [nwn-bake](https://github.com/plenarius/nwn-bake) has its own changelog. Changes not
+released yet wait in `changelog.d/`, a file each, until the release puts them in its section.
+
+## 0.8.3
+
+- **Blended ground, an area's choice.** **Ground** in **Sky & fog** can draw tiles where textures meet in the game's shader,
+  from the library textures and a 64 px map a tile, instead of a 512 px picture a tile. Baked stays the default. Blended halves
+  a mixed area's hak (the grassland showcase 56 MB to 29 MB, the canyon 50 MB to 34 MB), exports faster and is sharper up close,
+  but draws slower where textures meet (on a GTX 1050 or a laptop's Intel Iris Plus, about a tenth to a third fewer frames
+  there). The area's JSON keeps it as `atmosphere.ground: "blended"`, and the report says which ground an export drew ([Ground
+  where textures meet](docs/handbook/atmosphere.md#ground-where-textures-meet)). `LS_BLEND_GROUND=1` or `=0` overrides it for
+  testing.
+- **Tile models draw plain ground with fewer triangles.** A tile's ground was a grid of 800 triangles, flat meadow or not. The
+  export now merges them where the ground stays within 1 cm and its light within 1 degree of the grid, keeping every vertex on
+  the tile's border and beside steep, void or cut faces, and each face's texture side and grass. The grassland showcase's ground
+  went from 204,800 triangles to 28,066 and its hak from 80 MB to 70 MB; the forest's from 200,971 to 135,449. Walkmeshes
+  and route checks are unchanged. `LS_FULL_GROUND=1` exports the whole grid, to compare.
+- **Smaller haks: the ground past an area's outer edge is baked at 256 px instead of 512.** The ring of edge scenery touching an
+  area showed no line at 256 px in the game, and the grassland showcase's hak is 60.5 MB instead of 69.0 MB. A canvas piece's
+  ring beside a cut stays at 512 px: a player crosses a cut, and a low camera there saw the change at 256.
+- **An imported area whose tiles name a texture longer than 16 characters exports.** The game looks such a name up by its first
+  16 characters (`wsf01_fieldstne44` draws `wsf01_fieldstne4`); the import now does the same, where the export stopped with
+  "resref … is longer than 16 bytes". An area imported before needs importing again.
+- **Your module's haks from the editor.** On your own machine, **Area > Module haks…** in the editor sets the haks the Place
+  and Scatter panels offer placeables from, and that exports bake and list, without `LANDSCAPER_HAKS`: type them, or fill the
+  list from a module in your user folder's `modules` (or one you uploaded), in its order. The haks it can't find are named. The
+  list is kept in `settings.json` and takes effect at once, no restart. New routes: `GET`/`POST /api/haks`,
+  `GET /api/haks/modules` and `GET /api/haks/module` ([CONFIGURATION.md](docs/CONFIGURATION.md#the-editors-haks)). A hak list
+  with commas or new lines between its names now keeps a name's spaces (a module's hak may have them); without them, spaces
+  still separate.
+- **The [showcase](docs/showcase.md)'s sizes are measured again** with the smaller ground, walkmeshes, animations and edge
+  scenery: the grassland's hak is 53 MB (80 in 0.8.2), the canyon's 48 MB (65), the forest's 329 MB (454) and the swamp's
+  350 MB (443). MB here are 1024 × 1024 bytes, as on the showcase page.
+- **Smaller haks for areas with particles:** a tile's day and night animations no longer repeat its meshes, which nothing in them
+  moves; each mesh had carried its whole header in all four. The forest showcase's hak is 345 MB instead of 454 MB (the swamp's
+  363 instead of 443), and every tile draws as before, its particles switching by day and night as before.
+- **Walkmesh heights are written to the millimetre.** A `.wok` is text, and each height carried the eight digits a
+  floating-point number prints (`0.43851852`). Rounded to `0.439`, the grassland showcase's walkmeshes went from 6.9 MB to
+  5.9 MB, with the same route check.
+- **Walkmeshes have fewer faces where the ground is plain.** Each tile's walkmesh (its `.wok` and the copy in its model) kept
+  every face the plan cut it into, 184 on a flat meadow tile. The export now merges them where the walkmesh stays within 1 cm of
+  the plan's, keeping every vertex on the tile's border (so neighbours meet) and every boundary between surfaces (walk sounds,
+  water, not walkable). The grassland showcase's walkmeshes went from 195 faces a tile to 93, its `.wok` files from 5.9 MB to
+  2.8 MB and its hak from 69.0 MB to 61.9 MB. Route checks run on the plan as before and are unchanged. `LS_FULL_WALKMESH=1`
+  exports the plan's walkmesh, to compare.
+
+## 0.8.2
+
+- **Released with the editor's 0.8.2**, whose canvas note and browser-page notices no longer promise work that shipped or
+  isn't planned. [TEAM-SERVER.md](docs/TEAM-SERVER.md) no longer says the editor's canvas buttons come next.
+- **The [showcase](docs/showcase.md) says what each area costs to export:** its size in tiles and metres, its hak's size
+  and its baked objects, under each area, so you see the cost before you copy the look. `scripts/measure-showcase.mjs`
+  measures them again after an engine change.
+
+## 0.8.1
+
+- **Try on dev takes an area of any size.** When the review service refuses a publish only for its size, the check says
+  so (no error), so the Publish dialog can still offer Try on dev. A large trial gets more time to upload: 15 minutes, and a
+  second more per MB. [REVIEW-SERVICE.md](docs/REVIEW-SERVICE.md) describes the `too_large` refusal.
+
+## 0.8.0
+
+- **An export keeps its baked ground and shadows on disk.** Each tile's baked ground texture and shadow map is kept in the data
+  folder's `cache` folder, named by a digest of everything it is made from and of the program's own source, so the command line,
+  a restarted `landscaper serve` and the browser page reuse them. Exporting the forest showcase again took 3 min 5 s instead of
+  6 min 53 s (408 s of CPU instead of 1,611 s, on 6 threads) and wrote the same hak; its 256 ground textures and shadow maps
+  take 62 MB. The cache keeps up to 1 GB of ground and 128 MB of shadows (96 MB and 16 MB in the browser), and removes a file
+  unused for 30 days. A shadow's key now holds its objects' models and how their textures let light through, so a hak's changed
+  model is drawn again.
+- **A canvas exports as one module, an area a piece** (`POST /api/canvas-export`, `landscaper canvas-export`): each piece is cut
+  out with 5 tiles of its neighbours' ground round it, its share of the water, and what stands in it; a trigger or a cave
+  across a cut is refused by name. Crossings are made along every cut where open ground meets open ground: a transition
+  trigger each way, at most 2 tiles long, leading to a waypoint 4 m into the next piece, tagged by its place on the canvas.
+  See [the design](docs/DESIGN-canvas-cut.md), step 4.
+- **The canvas route check** (`POST /api/canvas-check`) checks each piece, then walks the crossings between them: pieces no
+  crossing leads into, pieces a player can't reach from the start piece, and arrivals no route leads on from.
+- **Every route check now routes between waypoints, transitions and cave entrances** too, beside its random pairs: the report's
+  `fixed` lists them and which pairs a player can walk between.
+- **The edge scenery's first ring is as sharp as the area's tiles:** the halo tiles touching an area are baked at its own size
+  (512 px), so where a player stands at the edge (a canvas's cut, or a single area's band) the ground past it no longer
+  turns soft. The rest of the halo stays at 128 px.
+- **A canvas made from an area exports that area back.** A canvas header may name `tagPrefix`, what every tag the engine gives
+  in its pieces starts with (else the canvas's name), so a canvas made from an area keeps that area's door, object and
+  transition tags. A piece carries its own `originals` (an imported area's own objects, as changed), and what stands in a
+  piece is moved into its metres in double precision, to the nanometre, so a piece that is a whole area gives back its
+  numbers. Exporting the lsplains showcase as itself and as the only piece of a canvas made from it gives the same report,
+  heights, paint, water, objects and area header. See [the handbook's page](docs/handbook/canvases.md).
+- **Canvases in the docs:** [a handbook page](docs/handbook/canvases.md) for making, sculpting, cutting and exporting a
+  canvas (the editor's draft from Pieces mode, moved here), and
+  canvases in [the builder's path](docs/BUILDER-WORKFLOW.md) and [the team server](docs/TEAM-SERVER.md).
+- **A canvas piece's own settings are merged over the canvas's** on export, instead of replacing them: a piece given its own
+  name in the game keeps the canvas's scripts and the rest of its settings.
+- **Which canvas pieces changed since the last publish, and why** (`GET /api/canvas-changes`): each piece's own ground, what
+  stands in it, its edge (a neighbour's ground or objects showing in its halo, with that neighbour named), its crossings, its
+  settings, or a corner that moved; new pieces, renamed ones and pieces no longer on the canvas. Pieces whose export is older
+  than the canvas are marked, so the editor can say "export again" first. See [the design](docs/DESIGN-canvas-cut.md), step 7.
+- **A canvas publishes as one review request** (`POST /api/canvas-publish`): the changed pieces by default, or those named,
+  through the review service's `publish-module`. What was sent is recorded with the canvas, so the next publish knows what
+  changed. A neighbour whose crossings with the sent pieces aren't live yet is named.
+- **Package and Try on dev take a canvas** (`/api/canvas-package`, `/api/canvas-package-download`, `POST /api/canvas-trial`):
+  every piece by default, together, so their crossings lead to each other's waypoints.
+- **Exporting some pieces of a canvas** checks that the neighbours they cross into were exported with the same crossings, and
+  names the ones to export first (409 with `exportFirst`) instead of leaving a crossing that leads nowhere. Its route check
+  no longer says a piece has no way in when the pieces leading into it weren't part of that export.
+- **A canvas exports as an export job** (`POST /api/canvas-export/job`), followed like an area's (`GET /api/export/job`,
+  cancel with `/api/export/job/cancel`): the job's `area` says which piece is under way ("rivl02 (piece 2 of 3)"), and its
+  progress is that piece's.
+- **The showcase areas come with the editor.** Every package of the editor (the app, the program alone, the self-host image,
+  the forge and the page in the browser) carries the eight showcase areas and their stills in its `showcase/` folder, for the
+  editor's **File → Open a showcase**. `scripts/pack-showcase.sh` copies them from `docs/assets/showcase`, still their only
+  copy, and `scripts/check-editor-files.py` fails a package without them; `landscaper serve` run from the source serves that
+  folder itself. The showcase's list moved from `docs/showcase.yml` to `docs/assets/showcase/index.json`, which the handbook's
+  showcase page and the editor both read.
+- **An export says how long it will take, and how far it is.** The editor's export runs as a job (`/api/export/job`) that
+  reports its step, its tiles done out of the total, and the time left. It estimates the time before the tiles start, from the
+  tiles whose ground and shadows the cache already holds, the placed objects' triangles and the threads, at the speed this
+  machine measured on its last export (`export-speed.json` in the data folder). The time left is worked out again as each tile
+  finishes. Cancelling stops at the next tile and leaves the last export as it was. Exporting lsforest from nothing on 8
+  threads took 113 s against 90 s estimated at the start (at lsplains' speed) and 110 s at half the tiles; again, 52 s against
+  51 s. The plain `/api/export` is as before; the browser page's engine prints its progress as `LS_PROGRESS` lines.
+- **The handbook's Canvases page covers exporting and publishing a canvas** from the editor: the export's progress, the
+  Publish dialog's ticks, "export again first", the check before sending, and Package and Try on dev.
+- **Baked objects' corners are written once a place.** A tile's copied trees and ferns had a vertex for every corner of every
+  triangle; corners at the same place with the same texture coordinates are now one vertex. Writing and compiling the forest
+  showcase's tile models took 63 s of thread time instead of 92 to 105 s. The models draw the same and the hak is the same size.
+- **Preset skies 1.0.2 downloads in 26 MB instead of 62 MB:** a pack's zip now compresses its DDS pictures too, which still
+  shrink by more than half. The same skies and files as 1.0.1.
+- **The browser page serves the game's TGA textures compressed,** as `<name>.tga.bin`, to an editor that asks for them so.
+- **Baked objects shade as their models do.** A tree, fern or rock baked into the tiles kept only its triangles and was lit flat,
+  one normal a face; it now keeps its model's own normals, cut and clipped with it, so it shades as the model placed on its own
+  does. Corners that share a place, texture coordinates and normal are one vertex: the forest showcase's tile 0000 has 37,797
+  vertices instead of 140,963, and its hak is 465 MB instead of 660 MB. Imported things, which carry no normals, stay flat.
+- **Soft paint's weights (stage 2).** An area may carry a second texture and its weight for each sample (`blend`: two bytes a
+  sample, in the area file, the export's body, the exported header and canvas blocks). Where a sample has one, the bake draws
+  the edge where the weights are half and half, on the brush's own line, in place of the smoothed paint; elsewhere it is as
+  before, and an area without weights exports byte for byte as before. An engine older than this ignores the layer in areas and
+  exports (a canvas block holding one is refused as damaged by it). See [the design](docs/DESIGN-soft-paint.md).
+- **A texture's `edge` may be `soft`:** where it meets another texture the two blend by their weights, as wide as the brush
+  faded. Where two styles meet the softer wins: soft, then broken, then crisp.
+
+## 0.7.4
+
+- **The app updates itself.** At start it looks for a newer release; when there is one, the editor's version menu offers
+  **Update to X.Y.Z** with what is new, and on a yes the app downloads it, checks its signature against the key built into the
+  app, installs it and starts again (the installer on Windows, the app on macOS, the AppImage on Linux). An app installed from
+  the `.deb` is told to install the new `.deb`. Each release now carries `latest.json`, the update files' `.sig` signatures and
+  the macOS app as a `.app.tar.gz`. See the install pages: [Windows](docs/handbook/install-windows.md#update-or-remove-it),
+  [macOS](docs/handbook/install-macos.md#update-or-remove-it), [Linux](docs/handbook/install-linux.md).
+- **The handbook covers scenery past the edge.** [Terrain](docs/handbook/terrain.md#the-band-round-the-area),
+  [Scatter and Place](docs/handbook/scatter.md#past-the-edge) and [Export](docs/handbook/export.md#past-the-edge-in-the-game)
+  say how the mix brush, Scatter, Place and *Carry the scenery outward* work on the band round the area, and how the band's
+  first fill now eases out from the edge. The engine already drew baked objects on the band; nothing in it changed.
+- **The forest showcase's band no longer steps.** Its band past the edge ran out row by row into steps up to 3 m high; it is
+  eased along and across the edge, keeping its hills and the stream's bed.
+- **Handbook: the path check's markers start hidden, Walkable is in the top bar, and Show > Scenery hides Place's and
+  Scatter's models in the view** (nwn-landscaper-web's matching change).
+- **The handbook, showcase and browser page moved to <https://landscaper.layonara.com/>.** The old address redirects there.
+- **Preset skies 1.0.1 installs in one step: `landscaper skies get preset-skies`.** The pack, a sky for each Sky & fog preset with
+  pictures from Savant1974's Real Skies, is in the Landscaper's list of packs ([Preset skies](docs/PRESET-SKIES.md)).
+- **The browser page has the Preset skies pack and the game's skies.** Each preset shows its sky there, the Sky row lists the
+  seven as installed, and an area with one of them, such as the swamp showcase, exports with `ls_skies.hak`. `landscaper
+  demo-stock` also writes the game's `skyboxes.2da` and its skies' models.
+- **Baked trees now fade their crowns** like the stock rural tiles' trees: on a model taller than 4 m, what stands more than 4 m
+  above its base fades, cut flat, and the trunk stays. In the game the crowns fade out about the player, and the toolset's Fade
+  Geometry hides them so you can work on the ground under a canopy. Bushes, boulders and rocks stay solid.
+- **The browser page keeps its stock models.** The page build adds the stock bundle's SHA-256 to `try/site.json`
+  (`stockSha256`), so the page keeps the models it fetched in the browser's Cache Storage until the bundle changes. The
+  handbook's [Try it in your browser](docs/handbook/try.md) says where areas are kept, and that areas saved at the old
+  address stay there.
+- **An interior's walls stand upright.** A room's wall rose across one heightmap sample, so the game drew it leaning about 6°:
+  a door in it stood clear of the wall at the top and sank into its foot. The tiles now draw each interior wall straight up on
+  the room's edge, its paint as before. A door pushed a little into a wall goes onto the wall's line, and any other thing there
+  stands on the floor at its foot, not up the wall. Caves and outdoor areas are unchanged. See
+  [Caves and interiors](docs/handbook/caves.md#cut-rooms).
+- **Exported natural ground no longer has dark dots every metre or so.** Since 0.7.3 the tiles' shader drew a small dark
+  triangle in the middle of each of the cells that hide a natural texture's repeat. The next export rebuilds the shared
+  `ls_textures` hak with the fix, for every area.
+- **An interior's walls take their own paint down to the floor.** Since walls stand upright, the lower half of each wall took
+  the floor's paint (planks under stone). Each wall now takes the paint of the rock above it from its foot to its top, and the
+  floor keeps its own paint up to the wall's foot, on a straight line. A drop between two floors of an interior takes the upper
+  floor's paint the same way. Caves and outdoor areas are unchanged.
+
+## 0.7.3
+
+- **The game's grass, per area.** An area can turn on the game's own animated grass (off by default, so areas exported again
+  keep their look): its tileset gets the grass settings and each piece of walkable ground its painted texture's surface, and the
+  game grows grass on the grass-surfaced ground (the Grass textures), not on earth, sand, rock, snow or water. Density and height
+  can be set. See [Atmosphere and skies](docs/handbook/atmosphere.md#grass).
+- **The installers and archives start the editor again.** Releases 0.7.0 to 0.7.2 packed the editor without its `try/`
+  folder, which it loads while it starts, so the page stopped with an empty toolbar and no tools in every browser. The release
+  now packs it, and fails if the packed editor names a file it doesn't have.
+- **The showcase's areas to download and open.** Each card on the [showcase page](docs/showcase.md) has **Download**, the
+  area file its clip was filmed in, and **Open in Landscaper**, which opens that area in the Landscaper in
+  the browser.
+- **Natural ground and rock hide their repeat.** A texture with stones, tufts or cracks showed the same ones in a grid every
+  4 m. Each repeat is now drawn in small hex cells, each shifted its own way and blended into its neighbours, with a slow change
+  of brightness, in the game's tile shader, in the baked tiles and in the editor (with the editor of the same release). It is on
+  for natural textures and off for laid ones (cobbles, planks, flagstones); a texture's `vary` in the catalog sets it. See
+  [Paint](docs/handbook/paint.md#how-large-a-texture-is-drawn).
+- **Water that isn't clear.** Sky & fog's **Water** gives an area murky, stagnant green or dark water: a stock water texture
+  and a tint for its meshes (the atmosphere's `water`: `texture`, `tint`, `opacity`), checked when the area loads. The Swamp
+  look picks Murky. An area without one exports its water exactly as before ([Atmosphere](docs/handbook/atmosphere.md)).
+
+## 0.7.2
+
+- **Tall cliffs read as one rock face.** The starter set's cliff rock, swamp rock and canyon rock pictures end in moss, grass
+  or sand where the game's own cliffs meet the ground; repeated every 4 m up a tall face, that band drew a stripe at each
+  repeat. It is now replaced by rock from higher up the picture (`foot` in `src/starter_textures.json`). A library made before
+  is updated when the Landscaper starts, except a texture you changed. See
+  [Paint](docs/handbook/paint.md#walls-and-steep-ground).
+- **Tall cliffs read as rock, not fur.** The starter set's cliff rock, swamp rock and canyon rock repeat every 8 m instead of
+  every 4 m: their fine layers, repeated up a tall wall, blurred into streaks from the game's camera. A texture's `metres` in the
+  library's catalog sets the ground one repeat covers, in the game and in the editor (with the editor of the same release). A
+  library made before is updated when the Landscaper starts, except a texture you changed. See
+  [Paint](docs/handbook/paint.md#how-large-a-texture-is-drawn).
+- **Design: normal maps for the ground** ([DESIGN-normal-maps.md](docs/DESIGN-normal-maps.md)). Real normal maps for the
+  stony textures in place of #96's relief from brightness: one shared normal map per library texture, nothing more in an area's
+  hak, generated for the starter set on the builder's machine and taken from the demo pack's sources, measured in the client.
+- **Blowing sand streams in wisps.** The particle pack's blowing sand drew each particle as a pale oval lying on the ground. It
+  is now small, starts 0.6 m up and is drawn with motion blur, its texture faint fibres of grain, so it streams downwind in
+  streaks. See [the particle pack](packs/particles/README.md).
+- **No bright spot on a cliff from its tile's lights.** Each tile's two main lights hang 5 m over the tile's highest ground,
+  as the game's own tiles hang theirs, not 5 m over its base: on a cliff tile they hung against the wall and lit a hot spot on
+  the rock that slid about as the camera moved. In a cave they stay over the floor's level. See
+  [Light](docs/handbook/light.md).
+
+## 0.7.1
+
+- **Ambience: no particle cap.** The export bakes every placement, however many particles the area keeps alive; its report and
+  summary still give the day and night counts. 1,500 is now only the editor's guide to a heavy area.
+- **No line along tile borders.** A tile's baked picture now reaches a third of a metre past the tile on each side. Seen from
+  afar the game reads a picture's smaller copies, and at a picture's edge it could only repeat its last pixel, so a faint line
+  ran down every tile border painted with several textures (clearest along a cave floor at eye level).
+- **Cliffs turned from the sun are rock in shade, not black.** The game lights every area from the north-east, so a cliff
+  facing south or west gets only the area's ambient light, and the baked shadow map then darkened that again for the shadow
+  the face casts on itself. The shadow map now takes a cast shadow only from ground that faces the sun, and the tiles'
+  shaders give steep ground some of the sun or moon bounced off the ground below it (none on flat ground). See
+  [Light](docs/handbook/light.md#shadows).
+- **An area with placeables this install lacks checks and exports.** The path check and the export stopped at the first model they
+  couldn't read, so an area from another install or a team showed "Live: error". Such a placeable now blocks nothing and is left
+  out of the tiles, and the report names its models (`missing_models`); one in object mode is still written to the module.
+- **The browser page carries the game's stock placeables.** `/try/` has every stock placeable model with its walkmesh and
+  textures, and the three shaders an export needs, fetched a model at a time: stock trees and rocks draw, block paths and export as
+  on the desktop, Place and Scatter work, and Export no longer asks for the game folder.
+- **Design: the director's line** ([DESIGN-director-line.md](docs/DESIGN-director-line.md)). A Film tool to draw
+  nwn-director's camera flights on the map, preview them on the path the director flies (its planner ported, checked equal on
+  five plans), check clearance as they are drawn, and hand them to the director: as a download, on the builder's machine, or
+  through a filming queue.
+- **The handbook covers the app and the band.** Getting started has an install page for
+  [Windows](docs/handbook/install-windows.md), [macOS](docs/handbook/install-macos.md) and
+  [Linux](docs/handbook/install-linux.md), one for [the first start and the Help menu](docs/handbook/first-start.md), and
+  one for [the program alone](docs/handbook/program-alone.md); README and QUICKSTART put the installers first. Terrain
+  describes the band round an area, and Export what the game shows past the edge. A pull request that adds a `changelog.d/`
+  entry but changes nothing under `docs/` gets a warning in CI (not a failure).
+- **Missing textures:** `/api/textures/starter` lists the starter set and lets an admin add starter textures to the library
+  from the game's files, for an area painted with ones the library lacks. Export names every missing texture at once instead of
+  the first ([Paint](docs/handbook/paint.md#missing-textures)).
+- **Painted edges without the sawtooth.** Where two textures meet in a baked tile, the bake drew the paint's 0.625 m grid, so a
+  trail showed square teeth along both sides. It now smooths each texture's paint over about 1.5 m and draws the edge where the
+  smoothed paint changes hands: sharp on a smooth line for laid surfaces (cobbles, flagstones, floors, planks), ragged by noise
+  and by the textures themselves for natural ground (gravel poking into snow). Every area gets it on its next export, with no
+  repainting; specks a sample or two across, like the mix brush's soft edge, are smoothed away. The texture catalog's new
+  `edge` (`crisp` or `broken`; unset, the category decides) picks the style, broken winning where the two differ. Tiles
+  beside a change of texture are baked too now (about 3% more hak), the minimap follows the smoothed paint, and every tile
+  bakes again once. The design: [#88](https://github.com/plenarius/nwn-landscaper/pull/88); how it works, for the editor to
+  match: `src/generator/soft.rs`.
+- **Design: soft paint** ([DESIGN-soft-paint.md](docs/DESIGN-soft-paint.md)). Why painted edges show the 0.625 m grid as a
+  sawtooth in the game, and the fix measured in the client: smoothed weights at bake time for existing areas, then a second
+  texture and weight per sample painted by a soft brush.
+- **Pebbles, cobbles, bricks and planks come out a believable size.** The starter set's close-ups repeat their picture inside the
+  4 m a texture covers (`repeats` in `src/starter_textures.json`): pebbles and cobblestones, brick and plank floors, old
+  planks, fieldstone walls and rippled sand twice each way. Drawn once across 4 m, a pebble was a foot wide and the floor read
+  as a photograph of rocks. A library made before is updated when the Landscaper starts, except a texture you changed. See
+  [Paint](docs/handbook/paint.md#how-large-a-texture-is-drawn).
+- **Walls meet the floor without stripes.** A texture's three projections are blended by the ground's own slope (the gentler
+  side's on walkable ground, the steeper side's on a steep face), in the baked tiles and in the game's shader through the
+  tile's third texture coordinates. They were blended by the light's normal, which is smoothed over several metres on steep
+  ground, so flat floor at a cave wall's foot took the projection from the side and smeared into striped bands, and the
+  wall's foot took the one from above and streaked. See [Paint](docs/handbook/paint.md#walls-and-steep-ground).
+- **The area list says which files it leaves out.** `/api/areas` has `unlisted` (`{ file, why }`) beside `areas`: each `.json`
+  of the areas folder that can't be opened, with the reason (a bad name, broken JSON, no header, or a `name` that isn't its
+  file's name), and the server's log says each once. A file copied in by hand used to vanish from Open without a word. A file
+  whose `name` differs from its file name is no longer listed under that name, which opened another file or none.
+- **A lake's shore is smooth in the game, not a sawtooth.** Since water under 15 cm became dry ground (0.7.0), the water's surface
+  stopped at the 0.625 m cells where the shallows began, so its edge stepped along the grid. The surface now runs on over the
+  shallows and under the bank, and the ground hides it: the shore is where the two meet. The shallows stay dry to walk on, and
+  the halo's and the edge scenery's water follow the same surface.
+
+## 0.7.0
+
+- **Export and Check take the editor's band as the area's halo.** `halo` in the query gives the band's samples a side; the
+  heights and paint then cover it, and the water's seeds and the chasm's runs, which the editor gives in the area's own grid,
+  move into the larger one. The last export's heights, which objects follow when the ground changes, are cut out of a haloed
+  file too.
+- **The AppImage builds from pinned tools.** Tauri's AppImage tools and the AppImage runtime that appimagetool puts at the start
+  of the file come at fixed versions with checked checksums (`deploy/release/appimage-tools.sh`); before, one tool and the
+  runtime came from releases that move with every upstream change. The release checks that Tauri fetched nothing of its own
+  and that the AppImage starts with the pinned runtime.
+- **Particles baked into the tiles.** An area's `ambience` list (`{ "kind": "mist", "x", "y", "z", "scale", "seed" }`, and
+  `bearing` for the kinds that blow or lean) exports as the particle pack's emitters in the tiles that hold them, under the
+  tile's `<tile>a` dummy, so night-only kinds come on at dusk and day-only ones go off, and mist and ground fog loop
+  (`SetTileAnimationLoops` clears them a tile at a time). A placement outside the area, of a kind the pack lacks, or past 1,500
+  live particles an area is skipped with a warning; the report gives the live count (`ambience`). The pack is built into the
+  program, so a release needs nothing beside it; `LANDSCAPER_PARTICLES` names another pack's folder.
+- **Baked shade doesn't darken local light.** A tile's shadow map multiplied all its light, so a torch, a tile light or a
+  glowing mesh in a tree's shade was dimmed with it. It now shades only the area's sun or moon (ambient and diffuse), through
+  `ls_lighting`, made at run time from the game's `inc_lighting` as the tile shaders are made from `fslit` and `vslit`. Ground
+  nothing else lights looks as before. The shared texture hak is rebuilt once, for the new shaders.
+- **No dark blotches on steep banks.** A steep face slanting across the samples' grid, like a river's bank, took each
+  sample's slope between its neighbours, which swung from one sample to the next with how the face crossed them. The game's
+  sun drew that as soft dark blotches along the face. Steep ground now takes its slope over 1.25 m each way, blended in
+  between 15 and 30 degrees; gentler ground keeps its normals as they were. The editor still lights steep ground with each
+  sample's own slope.
+- **An area can carry a halo: the ground beyond its edge, shown past the edge in the game.** The area format gains `halo`
+  (samples of ground around the area, whole tiles, at most 5) and `tagPrefix` (what entrance doors' and object-mode placeables'
+  tags start with, for the pieces of a canvas). With a halo, the area's normals, baked shade, chasm rims and cave ceilings read
+  the ground across its edge, and its boundary tiles draw the halo's real ground out to 50 m: a vertex every 2.5 m with a
+  128 px texture a halo tile, the samples' own detail where a shore or a road's groove runs, the halo's water and its trees,
+  fading to the fog colour from 25 m out. Trees 25 m or more out are crossed cards showing pictures of the tree's own model, one
+  atlas per tree model. The edge models the client repeats 5 deep are left empty. An area without a halo exports as before.
+  The canvas-cut design's trial area (10 by 10 tiles) draws 27,900 triangles past its edge (the trial's T, 32,500).
+- **Canvases can be stored on the engine** (step 3 of [the canvas design](docs/DESIGN-canvas-cut.md)): a canvas of up to 128
+  by 128 tiles is a folder, `canvases/<name>/`, with a small header and its ground in fixed blocks of 16 by 16 tiles, each one
+  file with its heights, paint and chasm mask. A save sends only the blocks that changed, with the version of each it started
+  from, and is refused whole when another tab saved any of them since; a delete names the versions of everything the tab
+  holds. A block or header that is damaged or can't be read stops whatever needs it, names the file, and is never written
+  over; only a block that has no file is flat ground. On a team server a canvas is one item of the builder's workspace, and
+  needs an assignment for every existing area it is built from, as an area does. The editor's side comes in a later step.
+- **Light shafts cross.** The light shafts' second quad leaned along the model's +y while the first leaned along +x, so a placement
+  drew two beams splaying apart. Both now lean along +x around one axis and draw one beam, as the design's two crossed quads
+  meant; the pack's test checks that every quad of a kind has the same foot and top.
+- **A texture pack for the web demo** (`packs/demo`, with its README and credits). One CC0 picture (ambientCG, Poly Haven)
+  for each of the 51 starter textures, under the same ids, so the browser demo paints with no game files: 2.7 MB of WebP,
+  under a 3 MB budget a test keeps. `packs/demo/make.py` fetches and fits them, and writes the credits.
+- **`landscaper textures init --pictures <folder>`** builds the starter set from pictures named by id instead of the game's
+  textures, with the starter list's names, groups and footsteps.
+- **`/api/me` says whether the engine has the game** (`"game"`): false when `LANDSCAPER_GAME=none`, as the web demo sets it,
+  so the editor's panels that need the game say so.
+- **Design: the Landscaper as a desktop app.** `docs/DESIGN-desktop-app.md` plans one signed installer per system that runs the
+  engine and shows the editor in a window of its own, with no browser: the engine inside a Tauri shell, the installers, signing
+  with today's identities, updates, finding the game, and team servers staying in the browser. A prototype drew the editor's 3D
+  view in the Linux, Windows and macOS webviews.
+- **The desktop app's installers in each release** (step 4 of `docs/DESIGN-desktop-app.md`): an NSIS installer for Windows
+  (for one user, no administrator), a `.dmg` with one universal app for macOS 11 and newer, and an AppImage and a `.deb` for
+  Linux, built by Tauri with the editor of the same tag inside. On a version tag Tauri signs them with the identities the program
+  already uses (Azure Artifact Signing on Windows; a Developer ID on macOS, notarized, with Apple's ticket stapled to the app and
+  the `.dmg`). The release checks each installer by installing it and starting the app (`scripts/app-smoke.sh`): its window must
+  load the editor at `/?app` from the engine inside it, a second start must only bring it forward, and the engine must stop with
+  the app. The archives with the program alone stay beside the installers. The app's log names each page its window loads.
+- **The desktop app** (`app/`, step 2 of `docs/DESIGN-desktop-app.md`): the editor in a window of its own, with the engine inside
+  it on 127.0.0.1:8766 (else the next free port up to 8785), opened at `/?app` so the editor knows it is in the app. The engine
+  in the app also answers `POST /api/app/open` (`{"what": "data" | "log" | "folders"}`: the data folder, the log, or the
+  game-folder page again); `landscaper serve` and team servers never do. Only one copy runs; a second start brings its window
+  forward. When it can't find the game, its first page asks for the game's folder and the user folder and keeps them in
+  `settings.json`. What it prints goes to `landscaper.log` in the data folder. Links to other sites open in the default
+  browser, and downloads go to the Downloads folder. On Linux it turns off WebKitGTK's DMA-BUF renderer under NVIDIA's driver,
+  and `LANDSCAPER_WEBVIEW_SAFE=1` turns off compositing as well. Not in the release yet: the installers come with step 4.
+- **The engine is also a library** (`src/lib.rs`), for the coming desktop app (`docs/DESIGN-desktop-app.md`, step 1): the
+  program is its command line, and `serve_local` serves the editor on this machine as `landscaper serve` does. The command line
+  and `serve` work as before.
+- **A settings file.** Every setting can also be in `settings.json` in the data folder, for a program started without a shell's
+  environment (the Dock, a desktop menu); the environment wins over it. `docs/CONFIGURATION.md` says how ("The settings file").
+- **The activity log counts an export's routes as the editor does.** It said "332 routes work", the routes that work in one
+  click, for an export whose report and editor said all 400 work, 68 of them in shorter clicks. It now says "400 of 400 routes
+  work (68 of them in shorter clicks)".
+- **A handbook site.** The documents are now also a site, built with MkDocs and published to GitHub Pages at
+  <https://plenarius.github.io/nwn-landscaper/>: a step-by-step handbook for builders (terrain, paint and the mix brush, caves,
+  scatter, things, light, ambience, skies, texture packs, export, publish), running a server, the design documents, and a
+  showcase page for filmed areas. Pull requests build it with `mkdocs build --strict`, so a dead link fails the check.
+- **An import whose note can't be read no longer passes as the builder's own area.** Each import keeps a note of the existing
+  area it came from (`source.json`), which is what ties it to the builder's assignment. A note that couldn't be read, or
+  didn't parse, was taken as "not an import", so the assignment check was skipped: a builder whose assignment had ended could
+  still delete or export the area, and its publish went out as a new area instead of a change to the existing one. Now only
+  a missing note means "not an import"; a damaged one stops the action with a message naming the file, and nothing changes.
+- **Design: why the ambience trial's keyed emitters never switched.** A tile's keyed emitters switch with its `day`, `night`
+  and loop animations only under a dummy named after the tile plus `a`, as in stock tiles. `docs/DESIGN-ambience.md` gives the
+  rule baked emitters must follow and when the game switches them.
+- **Tile lights.** An export takes `lights` from the editor, two `lightcolor.2da` rows a tile, and writes them as the area's
+  `Tile_MainLight1` and `Tile_MainLight2`; without them every tile's lights stay off, as before. The editor's Light tool
+  paints them.
+- **Baked objects keep their glow.** A baked placeable's meshes keep their self-illumination colour (`selfillumcolor`) in the
+  tile, so a glowing crystal or mushroom still glows. Before, baking dropped it.
+- **Routes too long for one click are no longer called blocked.** The path check now tries shorter clicks along each route
+  that stops short. When they get there, the route goes in the report's new `long_routes` list (with how many clicks) and
+  `routes.long` counts it, instead of a `failed_route` warning. NWN's route search gives up when the way is about 20 tiles
+  longer than going straight there, so a new 12 by 12 *Descending cave* showed 68 blocked routes though every one is walkable
+  in two or three clicks; the game client stops and arrives exactly where the check says. `check` and `export` print the
+  count after the routes.
+- **The particle pack, first cut** (`packs/particles`, with its README). Eleven kinds for the coming
+  Ambience tool: water mist, waterfall and rapids spray, fireflies, dust motes, falling leaves, snow gusts, blowing sand, embers,
+  light shafts and ground fog. Each is an ASCII model with a day and a darker night look in `pack.json`, keeps at most 56
+  particles alive, and doubles as a placeable that a script can switch off, with a sample `placeables.2da` row. Its four own
+  textures are placeholders for an artist. The pack is under CC0-1.0, so any team can ship it in its haks.
+- **`/api/particles`** gives the editor the particle pack's `pack.json` (its kinds, their colours and live counts) for the
+  Ambience tool: the pack the export bakes from, built into the program, or the folder `LANDSCAPER_PARTICLES` names.
+- **Preset skies, the first sky pack.** `cargo run --release --example preset-skies` makes it from your own Real Skies
+  download, then `landscaper skies pack` zips it: seven skies, each named for the Sky & fog preset it suits. Golden haze, Dusk,
+  Overcast, Starry night and Dawn haze put Real Skies' pictures in other times of day (Overcast's greyed); Thick mist and Swamp
+  are gradients painted from their presets' fog and light colours, on a dome of their own. The repository ships none of Real
+  Skies' pictures ([docs/PRESET-SKIES.md](docs/PRESET-SKIES.md)).
+- **Real Skies for modules.** `cargo run --release --example real-skies` turns the EE hak version of Savant1974's Real Skies,
+  which you download yourself, into one hak NWSync accepts: each sky texture a DXT1 DDS of 8,192 by 1,024 (5.6 MB, where the
+  originals are 77 MB and NWSync refuses files over 15 MB), and Icy's dawn, dusk and night from Winter_Clear. A step outside
+  the Landscaper ([docs/REAL-SKIES.md](docs/REAL-SKIES.md)); the repository ships none of Real Skies' pictures.
+- **A strip of shore at a tile corner stays reachable.** Where a lake's edge crossed near a tile corner, the tile was water but
+  for a strip about a metre wide, and no path node layout fit it: the strip was cut off, and Check paths showed a blocked route
+  into it in about 1 in 20 new 16 by 16 Valleys with a lake. Such a tile, and a tile its layout left an island, now takes a
+  one-node layout whose crossings (the points 1 to 9 m along an edge the game tries) all land on the strip; the game puts all
+  of a one-node tile in one region, so routes reach the strip. Over 64 new 16 by 16 valleys: 0 blocked routes and 0 closed
+  passages (were 3 and 41); other samples' routes are unchanged. `LS_NO_LONE` turns it off.
+- **An area with a Landscaper sky publishes with its sky.** Publish, a module's publish and Try on dev send `ls_skies.hak`'s
+  files as `skies_files` (a check names them in `skies_manifest`), the package for a module has them in `haks/ls_skies/`, and
+  `dev-pack` copies the hak and lists it: the area's sky row is in that hak's `skyboxes.2da`. The service routes give it as
+  `GET /api/service/skies`. Areas without one send what they did before.
+- **The editor picks skies.** `/api/skies` lists the installed Landscaper skies (with the preset each suits) and the module's own
+  `skyboxes.2da` rows; `/api/sky-picture/<sky>` draws a sky as the game's camera sees it, a strip of the horizon or the whole
+  panorama around, made from its model and textures once and kept in the sky library's `pictures` folder. An area's light and
+  fog can pick a game row too (`"skyRow": 3`), which the export writes as its `SkyBox`; an imported area keeps its sky that way
+  (or by its id, when it is an installed sky's row).
+- **Dirt is brown, not black.** The starter library's Dirt, the floor Dig and Room paint by default, was the game's
+  `tcm02_dirt02`, a near-black stone; it is now `tni01_dirt02`, a brown earth. A library that still has the old Dirt as it
+  was made gets the new one when the engine starts, and areas painted with it take it at their next export; a Dirt you
+  replaced or changed is left alone.
+- **Try the Landscaper in your browser**, nothing to install: `/try/` on the handbook site, with a handbook page,
+  [Try it in your browser](docs/handbook/try.md). The docs workflow builds it (`scripts/try-page.sh`) from the newest
+  release's `landscaper-wasm.zip` and the editor at the same tag, or builds the engine itself until a release has the zip, and
+  a release's run puts the new engine on the site.
+- **A texture or sky catalog that can't be read is never written over.** A damaged or unreadable `catalog.json` was read as
+  an empty library, and the next texture added or pack installed saved a catalog with only that in it: the library lost
+  every other texture or sky. Only a missing catalog starts an empty library now; any other stops the change with a message
+  naming the file, and lists of what is installed say so instead. A saved area that can't be read is no longer saved over
+  without a backup, and an export no longer starts its entrance ids again when the last export's header doesn't read.
+- **The engine builds for the browser.** `scripts/build-wasm.sh` builds it for WebAssembly (WASI) with the new `web` feature, for
+  the handbook site's coming "try it" page (`docs/DESIGN-web-demo.md`): no threads, the game's archives read without memory maps
+  (Moonglow's patched copy on the maintainer's fork), and `landscaper wasi-request` answering one of the editor's requests. Its
+  export is byte for byte the native one. Pull requests build it and check its size (1.8 MB with brotli, at most 3), and a
+  release carries it as `landscaper-wasm.zip`. Importing an area isn't in it yet.
+- **Design: the Landscaper in a browser.** `docs/DESIGN-web-demo.md` plans a public "try it" page with the editor and its engine
+  both in the visitor's browser, and no game files served: what of the engine builds for WebAssembly, measured speed, size and
+  memory, what needs the game and what stands in for it, saving, hosting on the handbook site, and the stages to build it.
+- **Design: the page in the browser, as built.** `docs/DESIGN-web-demo.md` describes step 4 (in nwn-landscaper-web): how the
+  page starts the engine and passes it the editor's requests, why the data folder is copied in and out of OPFS rather than
+  opened there, the texture library built on the first visit only, the export's zip, the measured start and export times, and
+  what to try in Firefox and Safari.
+- **On Windows, a file being replaced no longer fails its reader.** Windows can refuse to open a file ("Access is denied") at
+  the moment the Landscaper replaces it, for example the texture catalog while a pack installs, or an area while it saves, so
+  the request reading it failed once. Reads of the files the Landscaper replaces now try again for up to a second, and so
+  does the replace itself while another program has the file open. Publishing a pack no longer starts a new pack list when
+  the old one couldn't be read, which dropped every other pack from it.
+- **River banks meet the water cleanly.** 0.6.1 cut steep faces where their paint changes on the lines halfway between two
+  samples, so the paint still changed in steps of a sample. On a bank that climbs 1.6 m in one sample, each step stood up the
+  face: the bed's mud reached up to the water and the bank's sand down into it, a sawtooth seen through the water. Steep ground
+  now takes the texture that weighs most in the same blend as walkable ground, cut where two weigh the same. Along a bank that
+  line keeps to one height, under the water. In a 10 by 10 test area with a river, no vertex of the mud is above the water
+  (150 before, up to 0.23 m), and the tile models are 3% smaller. The editor still draws steep ground with the nearest sample.
+
+- **Sky packs.** `landscaper skies get`, `list`, `remove-pack` and `pack` install skies the way texture packs install textures
+  (docs/SKY-PACKS.md). Each sky takes the first free rows of the module's `skyboxes.2da` from 32 up; an area that names one
+  (`"atmosphere": { "sky": "<id>" }`) exports with that row, and with `ls_skies.hak`: the skies' files and the module's table
+  with their rows. The export refuses a module whose hak list puts another `skyboxes.2da` above `ls_skies`. Texture and sky
+  packs now share one download, check and install.
+- **Water too shallow to see is dry ground.** The game draws water under about 15 cm almost clear, so a bank a few
+  centimetres under the water looked dry until a footstep rippled it. Ground under less than 15 cm of water now exports dry:
+  no water surface, the ground's own footsteps and walkmesh surface. It still carries the flood, so a shallow ford doesn't
+  split a river. The editor of the same release draws it the same way.
+- **Small bakes don't glitter.** A baked texture under 512 px (`LS_BAKE=128`) took 2 by 2 samples a pixel of textures with
+  detail at 1 cm, so the ground speckled. It now reads the library textures halved to its samples' spacing. Bakes of 512 px
+  and more are unchanged.
+- **An imported area's doors and placeables say their model.** `/api/originals` gives each door and placeable its own
+  appearance's model as `model` (null when it names none), so the editor draws it: the toolset often gives a door another look
+  than its blueprint's.
+- **The editor shows which version is running.** `/api/me` gives the engine's version as `version`, and `landscaper
+  --version` and the start line say the same: Cargo.toml's, with `+dev` after it in a build from master after that release
+  (when CHANGELOG.md starts with `## Unreleased`).
+
+## 0.6.1
+
+- **Released with the editor's 0.6.1**, which is unchanged. The self-host image builds it (`WEB_REF`).
+- **The Windows build is signed.** The release's Windows program has an Authenticode signature from Azure Artifact Signing, so
+  SmartScreen and antivirus see a verified publisher.
+- **No dark teeth along river banks.** Steep ground took one texture a face, the paint nearest the face's middle, so where the
+  paint changed on a slope whole faces of one paint stood in the other: along a river, faces of the bed's mud rose above the
+  water out of the bank's sand. Steep faces are now cut where the paint changes, halfway between two samples, so each piece
+  takes the nearest sample's texture as the editor draws it. In a 20 by 20 test area with a river, the mud's vertices above the
+  water went from 291 (up to 0.47 m) to 130 (up to 0.24 m), for 3.5% more triangles.
+
+## 0.6.0
+
+- **Released with the editor's 0.6.0**: painting a mix of textures, quick buttons that match whole words, and lighter undo,
+  browser copy and brush. The self-host image builds it (`WEB_REF`).
+- **Release notes from the changelogs.** A release's draft notes are this version's section of the engine's and the editor's
+  CHANGELOG.md, then how to get started; a tag without its section here fails the release.
+- **An entrance undone and redone between path checks keeps its id.** A check judged entrance ids by the last check's header in
+  its scratch folder, not the last export's, so an entrance taken out by an undo and brought back by a redo looked like a
+  taken-out entrance's id given to another: the check was refused and Live showed an error. A check now reads the last export's
+  header, as the export does. An id an export took out still can't go to a new entrance.
+
+## 0.5.0
+
+- **Released with the editor's 0.5.0**: Get more textures, folding texture categories, the module's hak placeables with Small
+  and Large plants, textures that keep their size on slopes, and objects that stand on their base. The self-host image builds it
+  (`WEB_REF`). The shared texture hak is rebuilt once, for the new `ls_tp_fs` shader.
+- **The module's haks' placeables in the editor.** The editor reads the game with the module's haks: on a team server the hak list the
+  review service gives (`GET /api/v1/areas/module`), elsewhere `LANDSCAPER_HAKS` (or `--haks`): hak names in the module's order, or
+  `module` for the checkout's `module.ifo.json`. Unset, it reads the game alone, as before. Placeables come from the haks' placeables.2da,
+  and their models, textures and blueprints from the haks: a module of 57 haks gives 6,259 models where the game alone gives 1,304.
+  `/api/placeables` gives each row's `source` (the hak its model is in, `game`, or null for a model that is nowhere). An export lists
+  those haks in the module it builds, and adds the ones a module lacks when it installs an area in it: a placed or baked object from a
+  hak, its row, model and textures, is there in the game only with them. With that module's haks the first `/api/placeables` takes 0.16 s
+  against 0.10 s (the game opened and the table read) and the server holds 108 MB against 76 MB; the haks are mapped, not read.
+- **Plant groups.** `/api/placeable-groups`: the plants among the placeables (by the words of their names), each with its model's height
+  and width, and whether it is large (1.5 m tall or more), measured once on first request (0.17 s for that module's 367: 274 small, 93
+  large).
+- **Textures with a hyphen.** `/api/texture/` and `/api/model/` take a hyphen in a name (`des_cactus-01`), as the game does.
+- **Texture packs.** Optional sets of textures a user downloads into the library: `landscaper textures get <id | URL | zip>`,
+  `list-packs` and `remove-pack`, and `/api/textures/packs` for the editor's Get more textures dialog (install in the background
+  with its progress, remove). A pack is one zip of `pack.json` and the library's own pictures; an install checks its size, the
+  index's sha256, every file's sha256, every picture and every path, and writes nothing to the catalog until all of it passed.
+  Ids are namespaced by each pack's prefix, and any clash with the library or the starter set is refused. A removal is refused
+  while an area paints with the pack's textures. The list of packs is `LANDSCAPER_PACKS_URL` (default: an asset of the
+  `texture-packs` release); `landscaper textures pack` makes a pack and its index entry from a list of pictures. On a team
+  server only admins install or remove. [docs/TEXTURE-PACKS.md](docs/TEXTURE-PACKS.md).
+- **Textures keep their size on every slope.** A library texture on the ground is drawn from three sides at once (from above,
+  along x and along y), blended by which way the ground faces: triplanar texturing, in a third shader made from the game's
+  `fslit` at run time, `ls_tp_fs`. Steep ground took its texture from the side along x + y, so a slope facing north-east or
+  south-west smeared it into streaks; walkable slopes took it from above, 1.6 times stretched at 50 degrees. A tile painted with
+  several textures bakes the same blend into its picture. Library meshes now always have a material (MTR), shadowed or not, and
+  the edge scenery's too; their own texture coordinates, for viewers without the game's shaders (Moonglow, nwn-bake), give each
+  face the one side of eight it faces most. Tiles carry the ground's own normals, so light no longer steps at tile and mesh edges.
+  Needs the editor of the same release to show it the same way.
+- **The macOS build is signed and notarized.** The release's macOS program is signed with a Developer ID and notarized by Apple,
+  so it starts without Privacy & Security's Open Anyway. The Windows build is not signed yet.
+- **Running out of open files no longer stops the server for good.** When `landscaper serve` had no file descriptor left for a
+  new connection (EMFILE: the Forge's team server under Docker's default limit of 1,024, as every open editor tab reconnected after
+  an update), its thread that accepts connections ended. The process ran on and answered no one, and the proxy in front answered
+  502, until a restart. Now the server drops the connections it can't take, tries again after a pause of 5 ms, doubled up to 1 s,
+  and answers again once connections close. The log says so once a burst ("dropping connections: ..."), at most every 10 s while
+  it lasts, and once when it ends ("taking connections again: ..."), where it printed a panic for every connection before.
+- **A connection is one open file, not four.** The vendored tiny_http copied each connection's socket three times, and a copy that
+  failed for want of a file descriptor panicked that connection's thread. Its halves now share the one socket.
+- **The server raises its own limit on open files** (`RLIMIT_NOFILE`) to the hard limit at its start, on Linux and macOS, as
+  servers commonly do: the soft limit is often 1,024 (Docker) or 256 (macOS). Under 2,048 it prints a warning that says how to
+  raise the hard limit (Docker: `--ulimit nofile=65536:65536`); the self-host `compose.example.yml` sets 65,536. Windows is
+  unchanged.
+
+## 0.4.0
+
+- **Chasms.** The editor's chasm (its 0.4.0) comes in the export as runs of samples, the header's new, optional `chasm`.
+  Each chasm sample drops 20 m below its rim, the nearest ground that isn't chasm. Its walls fade to black and its floor
+  is black, so it reads as bottomless from any camera angle; the edge scenery and the minimap draw it black. Nothing walks
+  in a chasm or on its rim (the walkmesh, the path nodes and the path check), and water never fills one. A tile's height
+  level leaves its chasm out, so ground beside one keeps the level NWN paths on. An older engine ignores the field and
+  exports the ground there as it is. The shared texture hak is rebuilt once, for the new fade texture. The self-host image
+  builds the editor's 0.4.0 (`WEB_REF`).
+
+## 0.3.1
+
+- **Exports of imported areas are quicker again.** 0.3.0 shipped an early draft of its skip for the ground no one sees under
+  imported cliff tops: it found little of that ground and cost more than it saved. The finished test is here: on a large
+  imported area it skips about a third of the shadow maps' texels, and their drawing takes about a tenth less time. What the
+  game shows is the same. Released with the editor's 0.3.1, which is unchanged (`WEB_REF`).
+
+## 0.3.0
+
+- **Released with the editor's 0.3.0**: four sample landscapes in New area (a canyon, a snowy mountain pass, a dune desert, a
+  valley with a lake), Import heightmap, and the underlay, which needs this engine's `/api/underlay`. The self-host image
+  builds that editor (`WEB_REF`).
+- **Underlays.** `/api/underlay?name=<area>` keeps the editor's underlay, a picture laid under an area to trace over (a
+  battlemat, a scanned map), as `areas/<name>.underlay` beside the working copy: `PUT` (PNG, JPEG, WebP, GIF or BMP, up to
+  16 MB, told by its first bytes; anything else is refused with 415), `GET` (answered as the type its bytes are) and `DELETE`.
+  It counts towards a team workspace's 5 GB. Deleting the area sets it aside with the working copy; a new area that replaces
+  one by its name doesn't take its underlay over. Nothing exports it.
+- **Baked objects cast their own shadows.** A tree's shadow was its crown filled down to the ground as a column, cast in
+  blocky steps, with no trunk: now trunks, fronds and leaves fall on the ground as they stand, through the gaps in cut-out
+  textures, sharper near the ground and softer higher up, with a little shade under and around them. Tiles objects shade get a
+  shadow map twice as fine (8 cm a pixel); the others are as before.
+  Underground, where there is no sun, objects cast no sun shadows, only the shade under and around them.
+
+## 0.2.4
+
+- **No change to the engine.** Released with the editor's 0.2.4, whose Place list pictures check which way up the browser
+  hands them back; the self-host image builds that editor (`WEB_REF`).
+
+## 0.2.3
+
+- **No change to the engine.** Released with the editor's 0.2.3, whose Place list pictures are the right way up in every
+  browser; the self-host image builds that editor (`WEB_REF`).
 
 ## 0.2.2
 

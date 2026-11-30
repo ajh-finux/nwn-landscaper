@@ -1,0 +1,56 @@
+# The Neverwinter Vault page, copied there after each release by the maintainer's Vault update step.
+# description.html is the page body; {{app}} is the version of the latest published release.
+# The page: https://neverwintervault.org/project/nwnee/other/tool/nwn-landscaper (created 2026-11-28).
+node: 31825
+version: "{{app}}"
+description: description.html
+releases:
+  app: plenarius/nwn-landscaper
+checksums:
+  app: [SHA256SUMS]
+new:
+  title: NWN Landscaper
+  category: "-Tool"
+  game: "NwN:EE"
+  requirements: [OC, Xp1, Xp2]
+  language: [English]
+  licensing: ["Open - Free & open only if project also open"]
+  permission_detail: "GPL-3.0 (the downloads include Moonglow, GPL-3.0-only). Source: https://github.com/plenarius/nwn-landscaper"
+  tags: "terrain, tileset, area, landscape, tool"
+  summary: "Sculpt and paint terrain, get a real NWN:EE area: a tileset made for it, its walkmesh, and the module and haks it needs. Desktop app for Windows, macOS and Linux, or try it in your browser."
+images:
+  # The editor (0.8.1, the showcase areas open, 1600 by 1000), then the showcase stills; all converted to JPEG on upload.
+  - [docs/assets/vault/ui-1-overview.webp, "The editor, with the lake valley showcase open"]
+  - [docs/assets/vault/ui-2-paint.webp, "Paint: your game's textures, with soft edges"]
+  - [docs/assets/vault/ui-3-scatter.webp, "Scatter: trees, rocks and plants, your hak placeables too"]
+  - [docs/assets/vault/ui-4-sky.webp, "Sky & fog: looks and skies"]
+  - [docs/assets/vault/ui-5-ambience.webp, "Ambience: mist, fireflies and more, baked into the tiles"]
+  - [docs/assets/vault/ui-6-check.webp, "Check paths: the game's pathfinding on your terrain"]
+  - [docs/assets/vault/ui-7-newarea.webp, "New area: blank starts and starter landscapes"]
+  - [docs/assets/vault/ui-8-picker.webp, "File, Open a showcase"]
+  # Showcase stills (docs/assets/showcase), converted to JPEG on upload: the Vault takes no WebP. Each caption ends with its
+  # size line from index.json (scripts/measure-showcase.mjs): change them together.
+  - [docs/assets/showcase/lake-valley-camp-night.webp, "A lake valley at nightfall: 16 × 16 tiles (160 × 160 m) · 80 MB hak · 292 baked objects"]
+  - [docs/assets/showcase/canyon-glide.webp, "A canyon in golden light: 16 × 12 tiles (160 × 120 m) · 47 MB hak · 125 baked objects"]
+  - [docs/assets/showcase/snowy-pass-cliffs.webp, "A snowy mountain pass at dawn: 16 × 14 tiles (160 × 140 m) · 68 MB hak · 117 baked objects"]
+  - [docs/assets/showcase/forest-stream.webp, "A forest stream: 16 × 16 tiles (160 × 160 m) · 287 MB hak · 4,896 baked objects"]
+  - [docs/assets/showcase/swamp-channel.webp, "A gloomy swamp: 16 × 16 tiles (160 × 160 m) · 318 MB hak · 4,766 baked objects"]
+  - [docs/assets/showcase/dunes-sunset.webp, "A dune desert at sunset: 16 × 16 tiles (160 × 160 m) · 57 MB hak · 100 baked objects"]
+  - [docs/assets/showcase/cave-ramp-brazier.webp, "A cave descent: 12 × 10 tiles (120 × 100 m) · 37 MB hak · 240 baked objects"]
+  - [docs/assets/showcase/plains-crest.webp, "Rolling grassland: 16 × 16 tiles (160 × 160 m) · 53 MB hak · 334 baked objects"]
+files:
+  - release: app
+    asset: "nwn-landscaper-{{app}}-windows-x86_64-setup.exe"
+    upload_as: "nwn-landscaper-{{app}}-windows-x86_64-setup.exe"
+    label: "Windows 10 and 11 (x64) installer"
+  - release: app
+    # The Vault doesn't take dmg files; macOS opens the zip by itself.
+    asset: "nwn-landscaper-{{app}}-macos-universal.dmg"
+    upload_as: "nwn-landscaper-{{app}}-macos-universal.zip"
+    pack: zip
+    label: "macOS 11 or later (Apple silicon and Intel)"
+  - release: app
+    asset: "nwn-landscaper-{{app}}-linux-x86_64.AppImage"
+    upload_as: "nwn-landscaper-{{app}}-linux-x86_64.7z"
+    pack: 7z # the Vault doesn't take AppImage files
+    label: "Linux (x86_64) AppImage"

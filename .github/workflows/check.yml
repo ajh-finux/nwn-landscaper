@@ -33,6 +33,8 @@ jobs:
       - name: Rust (stable)
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable && rustc --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: The app's Linux packages (WebKitGTK), for clippy and rustdoc over the workspace
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev >/dev/null
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -69,6 +71,10 @@ jobs:
           done
           npm install -g --prefix "$HOME/.local" markdownlint-cli2@0.24.0
           pipx install reuse==6.3.0
+      # The changelog's fragments (changelog.d/): bullets, `## Unreleased` while they wait, and the fold's own test. In a pull
+      # request it warns when entries go into CHANGELOG.md instead of a fragment.
+      - name: scripts/changelog.sh check, tests/changelog.sh
+        run: scripts/changelog.sh check && tests/changelog.sh
       - name: scripts/check.sh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

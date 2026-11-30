@@ -58,6 +58,20 @@ fn crossing_why(count: usize) -> String {
     )
 }
 
+/// What the one-line summaries add for `n` routes too long for one click ("" for none).
+pub(crate) fn long_note(n: usize) -> String {
+    if n == 0 { String::new() } else { format!(" (and {n} in shorter clicks)") }
+}
+
+/// A report's routes as the editor counts them: one that shorter clicks complete works ("400 of 400 routes work (68 of them in
+/// shorter clicks)").
+pub(crate) fn routes_work(report: &serde_json::Value) -> String {
+    let n = |k: &str| report["routes"][k].as_u64().unwrap_or(0);
+    let (ok, long, total) = (n("ok"), n("long"), n("total"));
+    let clicks = if long == 0 { String::new() } else { format!(" ({long} of them in shorter clicks)") };
+    format!("{} of {total} routes work{clicks}", ok + long)
+}
+
 /// `n` with commas between thousands.
 fn thousands(n: i64) -> String {
     let digits = n.to_string();
@@ -157,8 +171,20 @@ fn closed_passages(before: &seams::Connectivity, conn: &seams::Connectivity, aw:
 /// fails, in-tile crossings too expensive for it). Then installs the module in the user folder's `modules/` (see [`super::install`]);
 /// the report says where.
 pub(crate) fn export(json: &std::path::Path, before: &super::install::Before) -> Result<serde_json::Value> {
+    /// Ends the progress as failed unless the export got through (an error or a panic).
+    struct Ends(bool);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            super::progress::end(self.0);
+        }
+    }
+    super::progress::begin();
+    let mut ends = Ends(false);
     let mut report = super::plan::as_export(|| analyse(json, true))?;
+    // (The last point it can stop at: installing replaces the module.)
+    super::progress::step("installing")?;
     super::install::install(json, before, &mut report)?;
+    ends.0 = true;
     if let Some(m) = report["installed_module"].as_str() {
         println!("  installed {m}");
     }
@@ -183,12 +209,13 @@ fn analyse(json: &std::path::Path, build: bool) -> Result<serde_json::Value> {
     // (Its import, if it was made by one, may be beside it rather than in the exports folder: `paint::import_dir`.)
     crate::paint::set_area_folder(json.parent().map(std::path::Path::to_path_buf));
     lap("load");
-    // Every baked object's model must be there (else say which).
-    objects::check()?;
+    // Models this install lacks (an area from another, or the web demo): those objects block nothing and aren't baked.
+    let missing_models = objects::missing();
     let out = json.parent().unwrap_or(std::path::Path::new(".")).join(format!("{}_nwn", hm.name));
     if build {
         std::fs::create_dir_all(&out)?;
         generate(&out, Some(""))?;
+        super::progress::step("routes")?;
     }
     let (aw, ah) = (tiles_x() as f32 * TILE, tiles_y() as f32 * TILE);
     let area = sim_area();
@@ -197,10 +224,14 @@ fn analyse(json: &std::path::Path, build: bool) -> Result<serde_json::Value> {
     lap("plan");
     // Truth: the walkmesh's own connectivity (what a creature could walk).
     let meshes: Vec<seams::TileMesh> = plan.0.iter().enumerate().map(|(i, w)| tile_mesh(i, w)).collect();
-    let conn = seams::Connectivity::new(&meshes, TILE);
+    // (An import's original tiles kept as they were: their own walkmeshes, before and after.)
+    let kept: Vec<bool> = (0..tiles_x() * tiles_y()).map(|i| crate::keep::kept(i % tiles_x(), i / tiles_x()).is_some()).collect();
+    let conn = seams::Connectivity::with_loose(&meshes, TILE, &kept);
     // And before path nodes were fitted: what the builder drew.
-    let raw: Vec<seams::TileMesh> = (0..tiles_x() * tiles_y()).map(|i| tile_mesh(i, &walkmesh_raw(i % tiles_x(), i / tiles_x()))).collect();
-    let before = seams::Connectivity::new(&raw, TILE);
+    let raw: Vec<seams::TileMesh> = (0..tiles_x() * tiles_y())
+        .map(|i| if kept[i] { tile_mesh(i, &plan.0[i]) } else { tile_mesh(i, &walkmesh_raw(i % tiles_x(), i / tiles_x())) })
+        .collect();
+    let before = seams::Connectivity::with_loose(&raw, TILE, &kept);
     lap("connectivity");
     let max_slope = (1.0 - WALKABLE_NZ * WALKABLE_NZ).sqrt() / WALKABLE_NZ;
     let reach = oracle::Reach::new(aw, ah, 0.5, max_slope, height, blocked);
@@ -281,18 +312,45 @@ fn analyse(json: &std::path::Path, build: bool) -> Result<serde_json::Value> {
         let ends: Vec<_> = pairs.iter().map(|p| (p.from, p.to)).collect();
         simulate_all(&area, plan_digest(&plan.0, &plan.1), &ends, i64::MAX)
     };
+    let mut failed = Vec::new();
     for (p, r) in pairs.iter().zip(routes) {
         total += 1;
         if ((r.end.0 - p.to.0).powi(2) + (r.end.1 - p.to.1).powi(2)).sqrt() < 1.5 {
             ok += 1;
         } else {
-            warnings.push(serde_json::json!({
-                "kind": "failed_route", "from": [p.from.0, p.from.1], "to": [p.to.0, p.to.1],
-                "stops_at": [r.end.0, r.end.1], "why": describe(&r),
-            }));
+            failed.push((p, r));
         }
     }
     lap("routes");
+    // A failed route that shorter clicks along the way complete is too long for one click, not blocked: its own list, apart from
+    // the warnings, with how many clicks.
+    let clicks = in_parallel(&failed.iter().map(|(p, _)| (p.from, p.to)).collect::<Vec<_>>(), |(from, to)| {
+        super::hops::hops(&area, &wide, &conn, from, to)
+    });
+    let mut long_routes = Vec::new();
+    for ((p, r), clicks) in failed.into_iter().zip(clicks) {
+        let mut route = serde_json::json!({
+            "kind": "failed_route", "from": [p.from.0, p.from.1], "to": [p.to.0, p.to.1],
+            "stops_at": [r.end.0, r.end.1], "why": describe(&r),
+        });
+        match clicks {
+            Some(n) => {
+                route["kind"] = "long_route".into();
+                route["clicks"] = n.into();
+                route["why"] = format!(
+                    "too long for one click ({}): NWN's route search gives up when the way is about 20 tiles longer than going \
+                     straight there, so one click stops here; {n} shorter clicks get there",
+                    describe(&r)
+                )
+                .into();
+                long_routes.push(route);
+            }
+            None => warnings.push(route),
+        }
+    }
+    lap("long routes");
+    let fixed = fixed_routes(&hm, &area, &plan, &wide, &conn, aw, ah);
+    lap("fixed places");
     // One warning per tile with crossings over the limit: one of them and how many. Each search stops at the limit.
     let all: Vec<usize> = (0..tiles_x() * tiles_y()).collect();
     let mut per_tile: std::collections::BTreeMap<usize, ((f32, f32), (f32, f32), usize)> = Default::default();
@@ -320,6 +378,9 @@ fn analyse(json: &std::path::Path, build: bool) -> Result<serde_json::Value> {
         }));
     }
     lap("closed passages");
+    // The particle placements: what was skipped, and the live particle count the editor shows.
+    let ambience = super::ambience_plan();
+    warnings.extend(ambience.warnings());
     let faces_max = plan.0.iter().map(|w| w.faces.len()).max().unwrap_or(0);
     let report = serde_json::json!({
         "name": hm.name,
@@ -329,19 +390,29 @@ fn analyse(json: &std::path::Path, build: bool) -> Result<serde_json::Value> {
         "tilesY": tiles_y(),
         "faces_max": faces_max,
         "coverage": covered as f32 / truly.max(1) as f32,
-        "routes": { "ok": ok, "total": total },
+        "routes": { "ok": ok, "total": total, "long": long_routes.len() },
+        "long_routes": long_routes,
+        "fixed": fixed,
         "start": start_point(),
         "warnings": warnings,
+        "ambience": ambience.report(),
+        "missing_models": missing_models,
+        "ground": super::ground_report(&hm, build),
+        // An import's original tiles: how many stay the original tileset's own, and why not more.
+        "original": crate::keep::plan().map(|k| serde_json::json!({
+            "tileset": k.tileset, "kept": k.count(), "rebuilt": tiles_x() * tiles_y() - k.count(), "notes": k.notes,
+        })),
     });
     if !build {
         return Ok(report);
     }
     std::fs::write(out.join("report.json"), serde_json::to_string_pretty(&report)?)?;
     println!(
-        "export {}: {}x{} tiles, routes {ok}/{total}, coverage {:.1}%, {} warnings -> {}",
+        "export {}: {}x{} tiles, routes {ok}/{total}{}, coverage {:.1}%, {} warnings -> {}",
         hm.name,
         tiles_x(),
         tiles_y(),
+        long_note(long_routes.len()),
         100.0 * covered as f32 / truly.max(1) as f32,
         report["warnings"].as_array().map_or(0, Vec::len),
         out.join("report.json").display()
@@ -349,9 +420,107 @@ fn analyse(json: &std::path::Path, build: bool) -> Result<serde_json::Value> {
     Ok(report)
 }
 
+/// The places a player comes in and goes out by: waypoints, transition triggers (a canvas's crossings), cave entrances' mouths
+/// and the start point, by tag. A trigger is taken 2 m in from the area's edge at most, where a route to it ends.
+fn fixed_places(hm: &heightmap::Heightmap, aw: f32, ah: f32) -> Vec<(String, (f32, f32))> {
+    let mut out = Vec::new();
+    for t in &hm.things {
+        let tag = t.tag.clone().unwrap_or_else(|| format!("thing {}", t.id));
+        match t.kind {
+            mg_rules::ObjectKind::Waypoint => out.push((tag, (t.x, t.y))),
+            mg_rules::ObjectKind::Trigger
+                if !t.outline.is_empty() && t.fields.iter().any(|(k, v)| k == "Type" && v.as_i64() == Some(1)) =>
+            {
+                let n = t.outline.len() as f32;
+                let (x, y) = (t.outline.iter().map(|q| q[0]).sum::<f32>() / n, t.outline.iter().map(|q| q[1]).sum::<f32>() / n);
+                out.push((tag, (x.clamp(2.0, aw - 2.0), y.clamp(2.0, ah - 2.0))));
+            }
+            _ => {}
+        }
+    }
+    for e in &hm.entrances {
+        out.push((super::entrance::door_tag(e.id), (e.x - 2.0 * e.dir.cos(), e.y - 2.0 * e.dir.sin())));
+    }
+    // (Where the module starts, if this is its first area: a canvas's check walks from there.)
+    let s = start_point();
+    out.push((START.to_string(), (s[0], s[1])));
+    out
+}
+
+/// The name [`fixed_places`] gives the area's start point.
+pub(crate) const START: &str = "start";
+
+/// Which of the [`fixed_places`] a player can walk between (a canvas's per-piece check, docs/DESIGN-canvas-cut.md question 5):
+/// each place, whether it is on the walkmesh, and routes that join them, in one click or in shorter ones. Walking joins are
+/// transitive, so this routes in rounds, each place to its nearest one not joined to it yet, and lists the routes that worked:
+/// a forest whose trees are the places a player can walk between. A 32-tile piece open on every side has over a hundred places,
+/// whose every pair would be thousands of routes.
+fn fixed_routes(
+    hm: &heightmap::Heightmap,
+    area: &sim::Area,
+    plan: &(Vec<super::Walk>, Vec<(char, u8)>),
+    wide: &oracle::Reach,
+    conn: &seams::Connectivity,
+    aw: f32,
+    ah: f32,
+) -> serde_json::Value {
+    let places = fixed_places(hm, aw, ah);
+    let at = |k: usize| places[k].1;
+    let on: Vec<bool> = places.iter().map(|(_, (x, y))| conn.component(*x, *y).is_some() && wide.at(*x, *y) >= 0).collect();
+    let mut set: Vec<usize> = (0..places.len()).collect();
+    fn root(set: &mut [usize], k: usize) -> usize {
+        let mut r = k;
+        while set[r] != r {
+            r = set[r];
+        }
+        set[k] = r;
+        r
+    }
+    let mut tried = std::collections::BTreeSet::new();
+    let mut joined = Vec::new();
+    loop {
+        let mut batch: Vec<(usize, usize)> = Vec::new();
+        for a in (0..places.len()).filter(|&a| on[a]) {
+            let near = (0..places.len())
+                .filter(|&b| b != a && on[b] && wide.at(at(a).0, at(a).1) == wide.at(at(b).0, at(b).1))
+                .filter(|&b| !tried.contains(&(a.min(b), a.max(b))) && root(&mut set, a) != root(&mut set, b))
+                .min_by(|&b, &c| {
+                    let d = |q: usize| (at(q).0 - at(a).0).hypot(at(q).1 - at(a).1);
+                    d(b).total_cmp(&d(c))
+                });
+            if let Some(b) = near
+                && tried.insert((a.min(b), a.max(b)))
+            {
+                batch.push((a, b));
+            }
+        }
+        if batch.is_empty() {
+            break;
+        }
+        let ends: Vec<_> = batch.iter().map(|&(a, b)| (at(a), at(b))).collect();
+        let routes = simulate_all(area, plan_digest(&plan.0, &plan.1), &ends, i64::MAX);
+        let missed: Vec<usize> =
+            (0..batch.len()).filter(|&k| (routes[k].end.0 - ends[k].1.0).hypot(routes[k].end.1 - ends[k].1.1) >= 1.5).collect();
+        let clicks =
+            in_parallel(&missed.iter().map(|&k| ends[k]).collect::<Vec<_>>(), |(from, to)| super::hops::hops(area, wide, conn, from, to));
+        let failed: std::collections::BTreeSet<usize> = missed.iter().zip(clicks).filter(|(_, c)| c.is_none()).map(|(k, _)| *k).collect();
+        for (k, &(a, b)) in batch.iter().enumerate() {
+            let (ra, rb) = (root(&mut set, a), root(&mut set, b));
+            if !failed.contains(&k) && ra != rb {
+                set[ra] = rb;
+                joined.push(serde_json::json!([places[a].0, places[b].0]));
+            }
+        }
+    }
+    serde_json::json!({
+        "points": places.iter().zip(&on).map(|((tag, (x, y)), on)| serde_json::json!({ "tag": tag, "at": [x, y], "walkmesh": on })).collect::<Vec<_>>(),
+        "joined": joined,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{crossing_why, thousands};
+    use super::{crossing_why, routes_work, thousands};
 
     #[test]
     fn the_crossing_warning_names_the_limit() {
@@ -360,5 +529,13 @@ mod tests {
         assert_eq!(thousands(999), "999");
         assert!(crossing_why(1).contains(": one way across it costs the search over 200,000 units of work, more than"));
         assert!(crossing_why(3).contains(": 3 ways across it each cost the search over 200,000 units of work, more than"));
+    }
+
+    #[test]
+    fn routes_too_long_for_one_click_work() {
+        let r = |v: serde_json::Value| routes_work(&serde_json::json!({ "routes": v }));
+        assert_eq!(r(serde_json::json!({ "ok": 332, "total": 400, "long": 68 })), "400 of 400 routes work (68 of them in shorter clicks)");
+        assert_eq!(r(serde_json::json!({ "ok": 390, "total": 400, "long": 0 })), "390 of 400 routes work");
+        assert_eq!(r(serde_json::json!({ "ok": 40, "total": 40 })), "40 of 40 routes work");
     }
 }

@@ -5,12 +5,10 @@ name: Tests
 # three platforms); tests/nwn_bake_split.rs here checks that the Landscaper pins the same Moonglow and the same shared files.
 # Linux and Windows (until 0.2.2 they ran on Linux only, and every export on Windows failed). Formatting, lints and the other
 # checks of STYLE.md run in check.yml (scripts/check.sh).
+# A pull request that changes only docs and Markdown skips the build but still reports `test`, since the ruleset requires it.
 on:
   pull_request:
     branches: [master]
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
   workflow_dispatch:
 
 permissions:
@@ -21,7 +19,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.files.outputs.code }}
+    steps:
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PR" ]; then echo code=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')
+          if printf '%s\n' "$files" | grep -qvE '^docs/|\.md$'; then code=true; else code=false; fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "code changed: $code"
+
   test:
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -32,11 +52,37 @@ jobs:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # (Steps, not the job, skip: a skipped matrix job reports under an unexpanded name the ruleset never sees.)
+      - if: needs.changes.outputs.code == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust (stable)
+        if: needs.changes.outputs.code == 'true'
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable && rustc --version
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: needs.changes.outputs.code == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: The app's Linux packages (WebKitGTK)
+        if: runner.os == 'Linux' && needs.changes.outputs.code == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev >/dev/null
       - name: Build
+        if: needs.changes.outputs.code == 'true'
         run: cargo test --workspace --locked --no-run
       - name: Test
+        if: needs.changes.outputs.code == 'true'
         run: cargo test --workspace --locked --no-fail-fast
+      # `landscaper export` of an area file as the editor saves it sends the server what the editor's Export does: the engine's
+      # request (src/editor_area.rs) against the editor's own (its export.js, at the head of its main), for every showcase area.
+      - if: runner.os == 'Linux' && needs.changes.outputs.code == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: plenarius/nwn-landscaper-web
+          path: nwn-landscaper-web
+          persist-credentials: false
+      - if: runner.os == 'Linux' && needs.changes.outputs.code == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: The editor's export request
+        if: runner.os == 'Linux' && needs.changes.outputs.code == 'true'
+        env:
+          LANDSCAPER_WEB: nwn-landscaper-web
+        run: cargo build --locked --bin landscaper && node scripts/check-editor-request.mjs target/debug/landscaper

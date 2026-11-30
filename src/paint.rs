@@ -5,8 +5,8 @@
 //! DDS, sampled the way the editor shows them.
 //!
 //! Pictures are kept as [`mg_image::Rgba`], rows bottom first as the game stores them, so texture coordinate v = 0 is the first stored
-//! row; the library PNGs (top row first) are flipped on load. A texture repeats every [`TEXTURE_METRES`] on the ground, north being
-//! the picture's up.
+//! row; the library PNGs (top row first) are flipped on load. A texture repeats every [`TEXTURE_METRES`] on the ground (or its
+//! catalog entry's `metres`: [`Texture::metres`]), north being the picture's up.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,8 +14,44 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use mg_image::Rgba;
 
-/// Metres one texture repeat covers on the ground (the editor's too).
+pub use crate::dds::{dds, half};
+use crate::triplanar;
+
+/// Metres one texture repeat covers on the ground (the editor's too), unless its catalog entry says otherwise ([`Texture::metres`]).
 pub const TEXTURE_METRES: f32 = 4.0;
+
+/// The metres a catalog entry's picture covers: its `metres` (1 to 64), else [`TEXTURE_METRES`].
+pub fn metres_of(entry: &serde_json::Value) -> f32 {
+    entry["metres"].as_f64().filter(|m| (1.0..=64.0).contains(m)).map_or(TEXTURE_METRES, |m| m as f32)
+}
+
+/// Whether a catalog entry's repeat is varied ([`triplanar::varied`]): its `vary`, else for natural ground and rock (a broken
+/// edge, [`Edge`]) and not for laid surfaces (cobbles, planks, flagstones), whose regular pattern is right.
+pub fn vary_of(entry: &serde_json::Value) -> bool {
+    entry["vary"].as_bool().unwrap_or_else(|| Edge::from_entry(entry) == Edge::Broken)
+}
+
+/// How a library texture repeats on the ground: the metres a repeat covers, and the hex cells to a repeat its features are
+/// varied by ([`triplanar::varied`]; 0 for a plain repeat).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Repeat {
+    /// Metres one repeat covers ([`metres_of`]).
+    pub metres: f32,
+    /// Hex cells to a repeat: [`triplanar::VARY_CELLS`] times the picture's own repeats inside it (the starter list's `repeats`),
+    /// or 0 for a plain repeat.
+    pub vary: f32,
+}
+
+impl Repeat {
+    /// A plain repeat every [`TEXTURE_METRES`]: a tileset's own texture, the stock rock.
+    pub const PLAIN: Repeat = Repeat { metres: TEXTURE_METRES, vary: 0.0 };
+
+    /// A catalog entry's ([`metres_of`], [`vary_of`]).
+    pub fn of(entry: &serde_json::Value) -> Repeat {
+        let repeats = entry["repeats"].as_u64().filter(|r| (1..=4).contains(r)).unwrap_or(1) as f32;
+        Repeat { metres: metres_of(entry), vary: if vary_of(entry) { triplanar::VARY_CELLS * repeats } else { 0.0 } }
+    }
+}
 
 /// The Landscaper's data folder: `landscaper` under `XDG_DATA_HOME` (default ~/.local/share; on Windows, which has no `HOME`
 /// unless a shell such as Git Bash sets one, `%LOCALAPPDATA%`, whichever way it is started).
@@ -46,12 +82,62 @@ pub fn resref(id: &str) -> String {
 pub struct Texture {
     /// The picture, repeated over the ground.
     pub image: Rgba,
+    /// The picture halved again and again (each half the last's size, down to 1 pixel), for drawing it small without
+    /// glitter; none for an import.
+    pub smaller: std::sync::Arc<Vec<Rgba>>,
     /// Average colour (0..1), for minimaps.
     pub mean: [f32; 3],
     /// surfacemat.2da row of walkable ground painted with it (footsteps).
     pub surface: u32,
+    /// How its edge meets another texture's in a baked tile (the catalog's `edge`).
+    pub edge: Edge,
     /// An imported area's ground (`@import:<name>`): a picture per tile, drawn over its square instead of repeating.
     pub tiles: Option<std::sync::Arc<TilePictures>>,
+    /// Metres one repeat of the picture covers ([`metres_of`]): [`TEXTURE_METRES`], or more for a cliff's rock, whose fine layers
+    /// at 4 m blurred into streaks on a tall wall seen from afar.
+    pub metres: f32,
+    /// Hex cells to a repeat its features are varied by ([`Repeat::vary`]; 0 for a plain repeat).
+    pub vary: f32,
+}
+
+/// How a texture's edge meets another's in a baked tile ([`crate::generator`]'s soft paint): where two meet, the softer wins
+/// (the order here).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Edge {
+    /// A sharp line: laid surfaces (cobbles, flagstones, floors, planks).
+    Crisp,
+    /// A sharp line ragged by noise and by the textures' own light and dark (gravel poking into snow): natural ground.
+    Broken,
+    /// A gradient as wide as the weights' ramp: a wash, as a soft brush lays it.
+    Soft,
+}
+
+impl Edge {
+    /// The catalog's `edge` ("crisp", "broken" or "soft"); else what the category's name suggests ([`edge_for`]).
+    pub fn from_entry(entry: &serde_json::Value) -> Edge {
+        match entry["edge"].as_str() {
+            Some("crisp") => Edge::Crisp,
+            Some("broken") => Edge::Broken,
+            Some("soft") => Edge::Soft,
+            _ => edge_for(entry["category"].as_str().unwrap_or("")),
+        }
+    }
+
+    /// Its name in the catalog.
+    pub fn name(self) -> &'static str {
+        match self {
+            Edge::Crisp => "crisp",
+            Edge::Broken => "broken",
+            Edge::Soft => "soft",
+        }
+    }
+}
+
+/// The edge a category's name suggests: crisp for laid and built surfaces, broken for the rest.
+pub fn edge_for(category: &str) -> Edge {
+    let c = category.to_ascii_lowercase();
+    let built = ["floor", "wall", "cobble", "flag", "paving", "plank", "wood", "brick", "tile", "slab", "carpet", "rug", "metal"];
+    if built.iter().any(|w| c.contains(w)) { Edge::Crisp } else { Edge::Broken }
 }
 
 /// An import's tile pictures (rows from the south), `width` tiles a row.
@@ -97,7 +183,16 @@ pub fn import_dir(name: &str) -> PathBuf {
 impl Texture {
     /// Bilinear colour (0..1) at texture coordinates, repeating.
     pub fn sample(&self, u: f32, v: f32) -> [f32; 3] {
-        let (w, h) = (self.image.width as usize, self.image.height as usize);
+        self.sample_level(u, v, 0)
+    }
+
+    /// Bilinear colour (0..1) at texture coordinates, repeating, from the picture halved `level` times (as far as it goes).
+    fn sample_level(&self, u: f32, v: f32, level: usize) -> [f32; 3] {
+        let image = match level.min(self.smaller.len()) {
+            0 => &self.image,
+            l => &self.smaller[l - 1],
+        };
+        let (w, h) = (image.width as usize, image.height as usize);
         let fx = u.rem_euclid(1.0) * w as f32 - 0.5;
         let fy = v.rem_euclid(1.0) * h as f32 - 0.5;
         let (x0, y0) = (fx.floor(), fy.floor());
@@ -106,7 +201,7 @@ impl Texture {
         let (x0, x1, y0, y1) = (wrap(x0, w), wrap(x0 + 1.0, w), wrap(y0, h), wrap(y0 + 1.0, h));
         let px = |x: usize, y: usize| {
             let i = (y * w + x) * 4;
-            let d = &self.image.data;
+            let d = &image.data;
             [f32::from(d[i]), f32::from(d[i + 1]), f32::from(d[i + 2])]
         };
         let (a, b, c, d) = (px(x0, y0), px(x1, y0), px(x0, y1), px(x1, y1));
@@ -127,9 +222,45 @@ impl Texture {
         Some((&t.pictures[ty * t.width + tx], tx, ty))
     }
 
+    /// Colour at area point `p` (x, y and height) of ground facing `n`: a library texture drawn from three sides ([`triplanar`]), as
+    /// the game's shader and the editor draw it; an import's picture lies over its tile as [`Texture::ground`] has it. For points
+    /// drawn `spacing` metres apart (0: full detail), a library texture is read from the halving whose pixels are about that far
+    /// apart, so detail finer than the points (gravel, grass blades) blends instead of glittering.
+    pub fn at(&self, p: [f32; 3], n: [f32; 3], spacing: f32) -> [f32; 3] {
+        if self.tiles.is_some() {
+            return self.ground(p[0], p[1]);
+        }
+        // (Whole halvings only, rounded down: points at least as close as the picture's own pixels read the picture itself.)
+        let texels = spacing * self.image.width as f32 / self.metres;
+        let level = if texels >= 2.0 { texels.log2().floor() as usize } else { 0 };
+        let w = triplanar::weights(n);
+        let mut c = [0.0; 3];
+        for (axis, w) in w.into_iter().enumerate().filter(|(_, w)| *w > 0.0) {
+            let [u, v] = triplanar::uv(axis, p, self.metres);
+            let s = if self.vary > 0.0 {
+                triplanar::varied([u, v], self.vary, |u, v| self.sample_level(u, v, level))
+            } else {
+                self.sample_level(u, v, level)
+            };
+            for k in 0..3 {
+                c[k] += s[k] * w;
+            }
+        }
+        if self.vary > 0.0 {
+            let shade = triplanar::shade(p);
+            c = c.map(|v| v * shade);
+        }
+        c
+    }
+
+    /// How it repeats ([`Repeat`]).
+    pub fn repeat(&self) -> Repeat {
+        Repeat { metres: self.metres, vary: self.vary }
+    }
+
     /// Colour at area point (x, y) on level ground.
     pub fn ground(&self, x: f32, y: f32) -> [f32; 3] {
-        let Some((p, tx, ty)) = self.picture_at(x, y) else { return self.sample(x / TEXTURE_METRES, y / TEXTURE_METRES) };
+        let Some((p, tx, ty)) = self.picture_at(x, y) else { return self.sample(x / self.metres, y / self.metres) };
         let (w, h) = (p.width as usize, p.height as usize);
         let fx = ((x - tx as f32 * 10.0) / 10.0 * w as f32 - 0.5).clamp(0.0, w as f32 - 1.0);
         let fy = ((y - ty as f32 * 10.0) / 10.0 * h as f32 - 0.5).clamp(0.0, h as f32 - 1.0);
@@ -145,14 +276,34 @@ impl Texture {
     }
 }
 
+/// Why an area painted with `missing` (texture ids the library hasn't got) can't be exported. The editor refuses first, in its
+/// own words with each one's share of the ground (`js/missing.js`); this is for an export from the command line or an older editor.
+pub fn missing_message(missing: &[&str]) -> String {
+    let (n, list) = (missing.len(), missing.join(", "));
+    let textures = if n == 1 { "1 texture".to_string() } else { format!("{n} textures") };
+    format!(
+        "This area is painted with {textures} the texture library doesn't have: {list}. Open it in the editor to add {} or swap {} for others.",
+        if n == 1 { "it" } else { "them" },
+        if n == 1 { "it" } else { "them" }
+    )
+}
+
 /// Loads the library textures `ids` (their 512 px render copies).
 pub fn load_library(ids: &[String]) -> Result<HashMap<String, Texture>> {
     let dir = texture_dir();
     let catalog: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.join("catalog.json"))
+        &crate::atomic::read_to_string(&dir.join("catalog.json"))
             .with_context(|| format!("no texture library in {} (run `landscaper textures init`)", dir.display()))?,
     )?;
     let entries = catalog["textures"].as_array().context("catalog.json: textures")?;
+    // All of them at once, as the editor says when the area opens: one at a time took an export per missing texture to find.
+    let mut missing: Vec<&str> = Vec::new();
+    for id in ids.iter().filter(|id| !id.starts_with(IMPORT) && !entries.iter().any(|t| t["id"] == id.as_str())) {
+        if !missing.contains(&id.as_str()) {
+            missing.push(id);
+        }
+    }
+    anyhow::ensure!(missing.is_empty(), "{}", missing_message(&missing));
     let mut out = HashMap::new();
     for id in ids {
         if out.contains_key(id) {
@@ -174,9 +325,35 @@ pub fn load_library(ids: &[String]) -> Result<HashMap<String, Texture>> {
         let count = f64::from(image.width * image.height) * 255.0;
         let mean = [(sum[0] / count) as f32, (sum[1] / count) as f32, (sum[2] / count) as f32];
         let surface = entry["surface"].as_u64().unwrap_or(3) as u32;
-        out.insert(id.clone(), Texture { image, mean, surface, tiles: None });
+        let smaller = std::sync::Arc::new(halvings(&image));
+        out.insert(
+            id.clone(),
+            Texture {
+                image,
+                smaller,
+                mean,
+                surface,
+                edge: Edge::from_entry(entry),
+                tiles: None,
+                metres: metres_of(entry),
+                vary: Repeat::of(entry).vary,
+            },
+        );
     }
     Ok(out)
+}
+
+/// `img` halved again and again, down to 1 pixel.
+fn halvings(img: &Rgba) -> Vec<Rgba> {
+    let mut out: Vec<Rgba> = Vec::new();
+    loop {
+        let last = out.last().unwrap_or(img);
+        if last.width <= 1 && last.height <= 1 {
+            return out;
+        }
+        let next = half(last);
+        out.push(next);
+    }
 }
 
 /// An import's pictures as a texture (its mean colour over them all).
@@ -223,7 +400,16 @@ fn load_import(name: &str) -> Result<Texture> {
     let mean = [(sum[0] / count) as f32, (sum[1] / count) as f32, (sum[2] / count) as f32];
     let image = pictures[0].clone();
     let cliffs = std::fs::read(dir.join("cliffs.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
-    Ok(Texture { image, mean, surface: 3, tiles: Some(std::sync::Arc::new(TilePictures { width, pictures, cliffs })) })
+    Ok(Texture {
+        image,
+        smaller: std::sync::Arc::default(),
+        mean,
+        surface: 3,
+        edge: Edge::Crisp,
+        tiles: Some(std::sync::Arc::new(TilePictures { width, pictures, cliffs })),
+        metres: TEXTURE_METRES,
+        vary: 0.0,
+    })
 }
 
 /// An 8-bit RGB(A) PNG, rows bottom first (its alpha kept).
@@ -270,123 +456,6 @@ pub fn write_png(path: &Path, img: &Rgba) -> Result<()> {
     Ok(())
 }
 
-/// Half the size (box filter), at least 1 x 1.
-pub(crate) fn half(img: &Rgba) -> Rgba {
-    let (w, h) = ((img.width / 2).max(1), (img.height / 2).max(1));
-    let mut out = Rgba::new(w, h);
-    for y in 0..h {
-        for x in 0..w {
-            let mut sum = [0u32; 4];
-            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let p = img.pixel((x * 2 + dx).min(img.width - 1), (y * 2 + dy).min(img.height - 1));
-                for k in 0..4 {
-                    sum[k] += u32::from(p[k]);
-                }
-            }
-            let i = ((y * w + x) * 4) as usize;
-            for k in 0..4 {
-                out.data[i + k] = ((sum[k] + 2) / 4) as u8;
-            }
-        }
-    }
-    out
-}
-
-fn pack565(c: [f32; 3]) -> u16 {
-    let q = |v: f32, max: f32| (v.clamp(0.0, 255.0) * max / 255.0 + 0.5) as u16;
-    (q(c[0], 31.0) << 11) | (q(c[1], 63.0) << 5) | q(c[2], 31.0)
-}
-
-fn unpack565(c: u16) -> [f32; 3] {
-    let (r, g, b) = ((c >> 11) & 31, (c >> 5) & 63, c & 31);
-    [(f32::from(r) * 255.0 / 31.0), (f32::from(g) * 255.0 / 63.0), (f32::from(b) * 255.0 / 31.0)]
-}
-
-/// One DXT1 block (4-colour mode): the colour box's corners, inset a little.
-fn dxt1_block(px: &[[f32; 3]; 16]) -> [u8; 8] {
-    let (mut lo, mut hi) = ([255f32; 3], [0f32; 3]);
-    for p in px {
-        for k in 0..3 {
-            lo[k] = lo[k].min(p[k]);
-            hi[k] = hi[k].max(p[k]);
-        }
-    }
-    // The box diagonal that follows the block's colours: flip channels that run against the brightest one.
-    let mean: [f32; 3] = std::array::from_fn(|k| px.iter().map(|p| p[k]).sum::<f32>() / 16.0);
-    let mut cov = [0f32; 3];
-    let main = (0..3).max_by(|&a, &b| (hi[a] - lo[a]).total_cmp(&(hi[b] - lo[b]))).expect("0..3 is not empty");
-    for p in px {
-        for k in 0..3 {
-            cov[k] += (p[k] - mean[k]) * (p[main] - mean[main]);
-        }
-    }
-    let (mut a, mut b) = (hi, lo);
-    for k in 0..3 {
-        if cov[k] < 0.0 {
-            std::mem::swap(&mut a[k], &mut b[k]);
-        }
-    }
-    for k in 0..3 {
-        let inset = (a[k] - b[k]) / 16.0;
-        a[k] -= inset;
-        b[k] += inset;
-    }
-    let (mut c0, mut c1) = (pack565(a), pack565(b));
-    if c0 < c1 {
-        std::mem::swap(&mut c0, &mut c1);
-    }
-    let mut out = [0u8; 8];
-    out[0..2].copy_from_slice(&c0.to_le_bytes());
-    out[2..4].copy_from_slice(&c1.to_le_bytes());
-    if c0 == c1 {
-        return out; // every index 0
-    }
-    let (p0, p1) = (unpack565(c0), unpack565(c1));
-    let pal: [[f32; 3]; 4] =
-        [p0, p1, std::array::from_fn(|k| (2.0 * p0[k] + p1[k]) / 3.0), std::array::from_fn(|k| (p0[k] + 2.0 * p1[k]) / 3.0)];
-    let mut bits = 0u32;
-    for (i, p) in px.iter().enumerate() {
-        let d = |c: &[f32; 3]| (0..3).map(|k| (c[k] - p[k]).powi(2)).sum::<f32>();
-        let best = (0..4).min_by(|&x, &y| d(&pal[x]).total_cmp(&d(&pal[y]))).expect("0..4 is not empty") as u32;
-        bits |= best << (i * 2);
-    }
-    out[4..8].copy_from_slice(&bits.to_le_bytes());
-    out
-}
-
-fn dxt1(img: &Rgba) -> Vec<u8> {
-    let (w, h) = (img.width, img.height);
-    let mut out = Vec::with_capacity(((w as usize).div_ceil(4)) * ((h as usize).div_ceil(4)) * 8);
-    for by in (0..h).step_by(4) {
-        for bx in (0..w).step_by(4) {
-            let px: [[f32; 3]; 16] = std::array::from_fn(|i| {
-                let p = img.pixel((bx + i as u32 % 4).min(w - 1), (by + i as u32 / 4).min(h - 1));
-                [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])]
-            });
-            out.extend(dxt1_block(&px));
-        }
-    }
-    out
-}
-
-/// A BioWare DDS (3 channels, DXT1) with its whole mip chain.
-pub fn dds(img: &Rgba) -> Vec<u8> {
-    let top = dxt1(img);
-    let mut out = Vec::new();
-    out.extend(img.width.to_le_bytes());
-    out.extend(img.height.to_le_bytes());
-    out.extend(3u32.to_le_bytes());
-    out.extend((top.len() as u32).to_le_bytes());
-    out.extend(1f32.to_le_bytes());
-    out.extend(&top);
-    let mut level = img.clone();
-    while level.width > 1 || level.height > 1 {
-        level = half(&level);
-        out.extend(dxt1(&level));
-    }
-    out
-}
-
 /// A picture from colours (0..1) by stored row, bottom first.
 pub fn picture(width: u32, height: u32, colour: impl Fn(u32, u32) -> [f32; 3]) -> Rgba {
     let mut img = Rgba::new(width, height);
@@ -406,6 +475,19 @@ pub fn picture(width: u32, height: u32, colour: impl Fn(u32, u32) -> [f32; 3]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_missing_textures_are_named_together() {
+        assert_eq!(
+            missing_message(&["sandFine"]),
+            "This area is painted with 1 texture the texture library doesn't have: sandFine. Open it in the editor to add it or swap it for others."
+        );
+        assert!(
+            missing_message(&["sandFine", "snowPacked"]).contains(
+                "2 textures the texture library doesn't have: sandFine, snowPacked. Open it in the editor to add them or swap them"
+            )
+        );
+    }
 
     #[test]
     fn an_areas_import_is_found_beside_it_when_it_was_imported_into_a_folder_of_its_own() {
@@ -434,6 +516,58 @@ mod tests {
         assert!(worst <= 24, "DXT1 error {worst}");
         // Rows keep their order: the first stored row is still the dark one.
         assert!(back.pixel(0, 0)[1] < 40 && back.pixel(0, 31)[1] > 200);
+    }
+
+    #[test]
+    fn the_catalog_s_edge_wins_over_the_category_s() {
+        use serde_json::json;
+        assert_eq!(Edge::from_entry(&json!({"category": "Floors"})), Edge::Crisp);
+        assert_eq!(Edge::from_entry(&json!({"category": "Earth"})), Edge::Broken);
+        assert_eq!(Edge::from_entry(&json!({"category": "Earth", "edge": "crisp"})), Edge::Crisp);
+        assert_eq!(Edge::from_entry(&json!({"category": "Walls", "edge": "broken"})), Edge::Broken);
+        // (A value it doesn't know: the category's.)
+        assert_eq!(Edge::from_entry(&json!({"category": "Cobbles", "edge": "soft"})), Edge::Soft);
+        assert_eq!(Edge::from_entry(&json!({"category": "Cobbles", "edge": "wavy"})), Edge::Crisp);
+        for (c, e) in [("Grass", Edge::Broken), ("Snow", Edge::Broken), ("Rock", Edge::Broken), ("Wooden planks", Edge::Crisp)] {
+            assert_eq!(edge_for(c), e, "{c}");
+        }
+    }
+
+    #[test]
+    fn natural_ground_is_varied_and_laid_surfaces_are_not_unless_the_catalog_says() {
+        let r = |v: serde_json::Value| Repeat::of(&v);
+        assert_eq!(r(serde_json::json!({"category": "Grass"})).vary, triplanar::VARY_CELLS);
+        assert_eq!(r(serde_json::json!({"category": "Earth", "repeats": 2})).vary, 2.0 * triplanar::VARY_CELLS);
+        assert_eq!(r(serde_json::json!({"category": "Floors"})).vary, 0.0, "cobbles and planks keep their pattern");
+        assert_eq!(r(serde_json::json!({"edge": "crisp"})).vary, 0.0);
+        assert_eq!(r(serde_json::json!({"category": "Grass", "vary": false})).vary, 0.0);
+        assert_eq!(r(serde_json::json!({"category": "Floors", "vary": true, "metres": 8})), Repeat { metres: 8.0, vary: 1.5 });
+    }
+
+    #[test]
+    fn points_far_apart_read_a_texture_halved_so_fine_detail_blends() {
+        // Black and white stripes a pixel wide: any point of the picture itself is near black or near white.
+        let image = picture(512, 512, |x, _| if x % 2 == 0 { [0.0; 3] } else { [1.0; 3] });
+        let t = Texture {
+            smaller: std::sync::Arc::new(halvings(&image)),
+            image,
+            mean: [0.5; 3],
+            surface: 3,
+            edge: Edge::Broken,
+            tiles: None,
+            metres: TEXTURE_METRES,
+            vary: 0.0,
+        };
+        assert_eq!(t.smaller.len(), 9);
+        let up = [0.0, 0.0, 1.0];
+        // (A quarter of a pixel in: bilinear between two stripes, still mostly one of them.)
+        let at = |x: f32, spacing: f32| t.at([x * TEXTURE_METRES / 512.0, 0.3, 0.0], up, spacing)[0];
+        let px = TEXTURE_METRES / 512.0;
+        assert!(at(0.75, 0.0) < 0.3 && at(1.75, 0.0) > 0.7, "full detail");
+        // Points as close as the pixels (a 512 px bake's) still read the picture itself; 4 pixels apart (a 128 px bake's)
+        // read it halved twice, where the stripes are grey.
+        assert!(at(0.75, px * 1.25) < 0.3);
+        assert!((at(0.75, px * 5.0) - 0.5).abs() < 0.02 && (at(1.75, px * 5.0) - 0.5).abs() < 0.02);
     }
 
     #[test]

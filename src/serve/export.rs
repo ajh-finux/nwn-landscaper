@@ -29,43 +29,40 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
             if let Err(full) = crate::quota::room(&area, body.len() as u64) {
                 return Some(refuse(413, &full.to_string()));
             }
-            let done = {
-                let _job = job();
-                export_request(query.as_str(), &body, check)
+            let (status, answer) = export_answer(query.as_str(), &body, check, &area, &|| true);
+            json_response(status, &answer)
+        }
+        // The same export as a job (the editor's, with its progress bar): answered at once, its progress asked for after.
+        (Method::Post, "/api/export/job") => {
+            if cfg!(target_family = "wasm") {
+                return Some(refuse(501, "the browser's engine exports with /api/export; its progress comes in its LS_PROGRESS lines"));
+            }
+            let body = match read_body(cx.req, super::body_max::AREA) {
+                Ok(b) => b,
+                Err(refused) => return Some(refused),
             };
-            // (An export writes a module and a hak, of sizes known only now: measured again. A check is measured with the
-            // next walk.)
-            if check {
-                crate::quota::wrote(body.len() as u64);
-            } else {
-                crate::quota::forget();
+            let area = query.text("name");
+            if let Err(full) = crate::quota::room(&area, body.len() as u64) {
+                return Some(refuse(413, &full.to_string()));
             }
-            match done {
-                Ok(mut report) => {
-                    // (Where the module was built and installed, as the builder knows it: crate::workspace::shown.)
-                    for key in ["module", "installed_module"] {
-                        if let Some(path) = report[key].as_str().map(std::path::PathBuf::from) {
-                            report[key] = crate::workspace::shown(&path).into();
-                        }
-                    }
-                    // (Checks run all the time as someone edits: only exports are recorded.)
-                    if !check {
-                        crate::audit::log("export", Some(&area), true, &format!("{} routes work", report["routes"]["ok"]));
-                    }
-                    json_response(200, &report)
-                }
-                Err(e) => {
-                    let msg = format!("{e:#}");
-                    eprintln!("export failed: {msg}");
-                    // Being turned away (an ended assignment, a taken name) is recorded either way.
-                    if e.downcast_ref::<super::areas::Denied>().is_some() {
-                        crate::audit::log("denied", Some(&area), false, &format!("{}: {msg}", if check { "check" } else { "export" }));
-                    } else if !check {
-                        crate::audit::log("export", Some(&area), false, &msg);
-                    }
-                    refuse(400, &msg)
-                }
+            let query = query.as_str().to_string();
+            start_job(cx, &area.clone(), move |turn| export_answer(&query, &body, false, &area, turn))
+        }
+        (Method::Get, "/api/export/job") => {
+            let jobs = export_jobs();
+            json_response(200, &jobs.get(&cx.me.user).map_or_else(|| serde_json::json!({ "job": 0, "running": false }), ExportJob::json))
+        }
+        (Method::Post, "/api/export/job/cancel") => {
+            let mut jobs = export_jobs();
+            let Some(j) = jobs.get_mut(&cx.me.user).filter(|j| j.running) else {
+                return Some(refuse(409, "no export of yours is under way"));
+            };
+            // (Waiting for its turn: it never starts. Under way: it stops at its next tile or step.)
+            j.cancelled = true;
+            if j.started {
+                crate::generator::cancel_export();
             }
+            json_response(200, &j.json())
         }
         (Method::Post, "/api/publish") => {
             let name = query.text("name");
@@ -165,6 +162,146 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
     })
 }
 
+/// An export or a check of area `area` from the editor's request (`query`, `body`), recorded in the activity log: its status and
+/// JSON (the report, or `{ error }`). `turn` is called once the heavy jobs before it are done; false: it was cancelled meanwhile.
+fn export_answer(query: &str, body: &[u8], check: bool, area: &str, turn: &dyn Fn() -> bool) -> (u16, serde_json::Value) {
+    let done = {
+        let _job = job();
+        if turn() { export_request(query, body, check) } else { Err(crate::generator::Cancelled.into()) }
+    };
+    // (An export writes a module and a hak, of sizes known only now: measured again. A check is measured with the next walk.)
+    if check {
+        crate::quota::wrote(body.len() as u64);
+    } else {
+        crate::quota::forget();
+    }
+    match done {
+        Ok(mut report) => {
+            // (Where the module was built and installed, as the builder knows it: crate::workspace::shown.)
+            for key in ["module", "installed_module"] {
+                if let Some(path) = report[key].as_str().map(std::path::PathBuf::from) {
+                    report[key] = crate::workspace::shown(&path).into();
+                }
+            }
+            // (Checks run all the time as someone edits: only exports are recorded, their routes counted as the editor counts them.)
+            if !check {
+                crate::audit::log("export", Some(area), true, &crate::generator::routes_work(&report));
+            }
+            (200, report)
+        }
+        Err(e) => {
+            let msg = format!("{e:#}");
+            eprintln!("export failed: {msg}");
+            // Being turned away (an ended assignment, a taken name) is recorded either way.
+            if e.downcast_ref::<super::areas::Denied>().is_some() {
+                crate::audit::log("denied", Some(area), false, &format!("{}: {msg}", if check { "check" } else { "export" }));
+            } else if !check {
+                crate::audit::log("export", Some(area), false, &msg);
+            }
+            let cancelled = e.downcast_ref::<crate::generator::Cancelled>().is_some();
+            (400, serde_json::json!({ "error": crate::workspace::scrub(&msg), "cancelled": cancelled }))
+        }
+    }
+}
+
+/// A builder's export job under way or last ended (`/api/export/job`). Jobs take turns with every other heavy job (`job()`);
+/// each builder has one at a time.
+#[derive(Default)]
+struct ExportJob {
+    id: u64,
+    area: String,
+    running: bool,
+    /// Its turn came: the export's progress is its own.
+    started: bool,
+    /// Its progress when it ended.
+    progress: Option<serde_json::Value>,
+    error: Option<String>,
+    /// Its builder cancelled it.
+    cancelled: bool,
+    result: Option<serde_json::Value>,
+}
+
+impl ExportJob {
+    fn json(&self) -> serde_json::Value {
+        let progress = match &self.progress {
+            Some(p) => p.clone(),
+            None if self.started => crate::generator::export_progress(),
+            None => serde_json::json!({ "step": "waiting" }),
+        };
+        serde_json::json!({
+            "job": self.id, "area": self.area, "running": self.running, "progress": progress, "error": self.error,
+            "cancelled": self.cancelled, "result": self.result,
+        })
+    }
+}
+
+/// Starts `work` as this builder's export job of `label` (one at a time; refused while theirs runs) on a thread of its own, as
+/// the request's thread would run it: the job's JSON, answered 202. `work` gets the job's turn, which it calls once it holds the
+/// engine's job lock (false: cancelled while waiting), and gives the answer's status and JSON. An export of several areas (a
+/// canvas's pieces) runs the same way, each piece's export reporting its progress in turn.
+pub(super) fn start_job(
+    cx: &Ask<'_>,
+    label: &str,
+    work: impl FnOnce(&dyn Fn() -> bool) -> (u16, serde_json::Value) + Send + 'static,
+) -> Answer {
+    let user = cx.me.user.clone();
+    let n = {
+        let mut jobs = export_jobs();
+        if jobs.get(&user).is_some_and(|j| j.running) {
+            return refuse(409, "an export of yours is under way: wait for it to finish, or cancel it");
+        }
+        let n = NEXT_JOB.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        jobs.insert(user.clone(), ExportJob { id: n, area: label.to_string(), running: true, ..ExportJob::default() });
+        n
+    };
+    let (admin, workspace, address) = (cx.me.admin, crate::workspace::user(), crate::audit::address());
+    let who = user.clone();
+    std::thread::spawn(move || {
+        // (As the request's own thread would: whose workspace, who acts, from where.)
+        crate::workspace::set_user(workspace);
+        crate::workspace::set_acting(&who, admin);
+        crate::audit::set_address(address);
+        // (Its turn comes once the exports before it are done: its progress is the export's from then on.)
+        let turn = || {
+            let mut jobs = export_jobs();
+            let Some(j) = jobs.get_mut(&who).filter(|j| j.id == n) else { return false };
+            j.started = !j.cancelled;
+            crate::generator::reset_progress();
+            j.started
+        };
+        let (status, answer) = work(&turn);
+        if let Some(j) = export_jobs().get_mut(&who).filter(|j| j.id == n) {
+            j.running = false;
+            j.progress = Some(if j.started { crate::generator::export_progress() } else { serde_json::json!({ "step": "failed" }) });
+            if status == 200 {
+                // (A cancel too late: it got through.)
+                j.cancelled = false;
+                j.result = Some(answer);
+            } else {
+                j.error = Some(answer["error"].as_str().unwrap_or("the export failed").to_string());
+                j.cancelled = answer["cancelled"] == true;
+            }
+        }
+    });
+    json_response(202, &export_jobs()[&user].json())
+}
+
+/// Names what the acting builder's running export job is on (a canvas export: its piece), shown as the job's `area`.
+pub(super) fn job_label(label: &str) {
+    if let Some(j) = export_jobs().get_mut(&crate::workspace::acting_user()).filter(|j| j.running) {
+        j.area = label.to_string();
+    }
+}
+
+/// Each builder's export job, by user.
+fn export_jobs() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, ExportJob>> {
+    static JOBS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, ExportJob>>> =
+        std::sync::LazyLock::new(Default::default);
+    JOBS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+static NEXT_JOB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// What an export's query string may no longer carry: lists and objects, which come in its body's JSON (see [`export_request`]).
 /// They made the request's line grow with the area (an area's entrances, its water's shores), up to the 1 MB a request's head
 /// may take.
@@ -175,8 +312,10 @@ const IN_BODY: [&str; 4] = ["palette", "water", "entrances", "atmosphere"];
 ///
 /// The query string has the area's name and its simple settings: `tiles`, `tilesY`, `shadow`, `module`, `kind`, `roof` and
 /// `clearance`. The body is the heights (f32 a sample, rows from the south), then the paint (one byte a sample: an index into the
-/// palette), then JSON: `palette` (the paint's texture ids), `water`, `entrances`, `atmosphere`, `objects`, `things`,
-/// `settings` and `originals`. A query string that still has one of [`IN_BODY`] (an editor older than this engine) is refused.
+/// palette), then JSON: `palette` (the paint's texture ids), `blend` (soft paint's second texture and weight, two bytes a sample
+/// in base64, see heightmap.rs; in the JSON so an older engine ignores it), `water`, `chasm`, `lights`, `entrances`, `atmosphere`, `objects`,
+/// `things`, `settings`, `originals` and `ambience`. A query string that still has one of [`IN_BODY`] (an editor older than this
+/// engine) is refused.
 pub(super) fn export_request(query: &str, body: &[u8], check: bool) -> Result<serde_json::Value> {
     let query = Query::new(query);
     if let Some(key) = IN_BODY.iter().find(|k| query.raw(k).is_some()) {
@@ -196,7 +335,17 @@ pub(super) fn export_request(query: &str, body: &[u8], check: bool) -> Result<se
     };
     anyhow::ensure!(TILES.contains(&tiles) && TILES.contains(&tiles_y), "an area is 3 to 32 tiles each way, not {tiles} by {tiles_y}");
     let (nx, ny) = (tiles * 16 + 1, tiles_y * 16 + 1);
-    let samples = nx * ny;
+    // The band round the area, its halo (samples a side): the heights and paint cover it too, the area in their middle.
+    let halo: usize = match param("halo") {
+        Some(v) => v.parse().context("halo")?,
+        None => 0,
+    };
+    anyhow::ensure!(
+        halo.is_multiple_of(16) && halo <= crate::heightmap::MAX_HALO_TILES * 16,
+        "halo {halo}: whole tiles of samples (16 a tile), at most {} tiles",
+        crate::heightmap::MAX_HALO_TILES
+    );
+    let samples = (nx + 2 * halo) * (ny + 2 * halo);
     // Heights, then the paint and the JSON, when there are (see above).
     let (heights, rest) = body.split_at(body.len().min(samples * 4));
     let (materials, tail) = if rest.len() >= samples { rest.split_at(samples) } else { (rest, &[][..]) };
@@ -207,42 +356,31 @@ pub(super) fn export_request(query: &str, body: &[u8], check: bool) -> Result<se
     };
     anyhow::ensure!(
         heights.len() == samples * 4,
-        "expected {} bytes of heights for {tiles} by {tiles_y} tiles, got {}",
+        "expected {} bytes of heights for {tiles} by {tiles_y} tiles and a halo of {halo}, got {}",
         samples * 4,
         body.len()
     );
-    // On a team server: a new area can't take an existing area's name, and
-    // anything built from an existing area needs the assignment to stand.
-    guard_new_name(&name)?;
     let palette: Vec<String> = match extra.get("palette").filter(|p| !p.is_null()) {
         Some(p) => serde_json::from_value(p.clone()).context("palette: a list of texture ids")?,
         None => Vec::new(),
     };
-    // (guard_assignment also refuses an import named with anything but a plain name.)
-    guard_assignment(&name, &imports_in(&palette, &extra))?;
-    let dir = if check { exports_dir().join(".check") } else { exports_dir() };
-    std::fs::create_dir_all(&dir)?;
-    // The ground the installed module was last built on, so its objects can follow the terrain's changes.
-    let old = previous_heights(&dir, &name);
-    // (Freshly imported, not exported since: the installed module has never had this light, whatever the header says.)
-    let old_header =
-        std::fs::read_to_string(dir.join(format!("{name}.json"))).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-    let just_imported = old_header.as_ref().is_some_and(|h| h["imported"].as_bool() == Some(true));
-    // The entrances (each with its id) and the area's next entrance id, which never goes down: an id is never given twice.
-    let entrances = extra.get("entrances").cloned().unwrap_or_default();
-    let entrance_next = crate::heightmap::next_entrance_id(&entrances, old_header.as_ref())?;
-    let old_settings = old_header.as_ref().filter(|_| !just_imported).map(|h| h["settings"].clone());
-    let old_originals = old_header.as_ref().map(|h| h["originals"].clone()).filter(serde_json::Value::is_object);
-    let old_atmosphere = old_header.filter(|_| !just_imported).map(|h| h["atmosphere"].clone());
-    // (A check works in its own folder and never installs anything: nothing of it needs putting back.)
-    let rollback = (!check).then(|| Rollback::of(&dir, &name));
-    crate::atomic::write(&dir.join(format!("{name}.f32")), heights)?;
+    let blend = match extra.get("blend").and_then(serde_json::Value::as_str).filter(|b| !b.is_empty() && !materials.is_empty()) {
+        Some(b) => {
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(b).context("blend: not base64")?;
+            crate::heightmap::blend_of(&bytes, samples, palette.len())?
+        }
+        None => Vec::new(),
+    };
+    // (Anything built from an existing area: its imports are named in the paint's palette and in its objects.)
+    let imports = imports_in(&palette, &extra);
     let mut header = serde_json::json!({
-        "name": name, "tiles": tiles, "tilesY": tiles_y, "spacing": 0.625, "width": nx, "height": ny, "data": format!("{name}.f32"),
+        "name": name, "tiles": tiles, "tilesY": tiles_y, "spacing": 0.625, "width": nx, "height": ny,
     });
+    if halo > 0 {
+        header["halo"] = halo.into();
+    }
     if !materials.is_empty() {
-        crate::atomic::write(&dir.join(format!("{name}.materials")), materials)?;
-        header["materials"] = format!("{name}.materials").into();
         header["palette"] = palette.into();
     }
     if let Some(v) = query.number::<f64>("shadow") {
@@ -263,21 +401,97 @@ pub(super) fn export_request(query: &str, body: &[u8], check: bool) -> Result<se
     if let Some(objects) = extra.get("objects") {
         header["objects"] = objects.clone();
     }
-    // The things the editor placed (creatures, triggers...) and the area's own settings.
-    for key in ["things", "settings", "originals", "groups", "editorThings", "paintCurves", "nextObjectId", "nextThingId", "created"] {
+    // The things the editor placed (creatures, triggers...) and the area's own settings and its particles.
+    for key in
+        ["things", "settings", "originals", "ambience", "groups", "editorThings", "paintCurves", "nextObjectId", "nextThingId", "created"]
+    {
         if let Some(v) = extra.get(key).filter(|v| !v.is_null()) {
             header[key] = v.clone();
         }
     }
-    if !entrances.is_null() {
-        header["entrances"] = entrances;
+    if let Some(entrances) = extra.get("entrances").filter(|e| !e.is_null()) {
+        header["entrances"] = entrances.clone();
+    }
+    // (The editor gives the water's samples and the chasm's in the area's own grid; with a halo the header counts them in the
+    // larger one.)
+    if let Some(water) = extra.get("water") {
+        header["water"] = into_halo_water(water, halo);
+    }
+    // (checked as the header is read, `heightmap::chasm_of` and `heightmap::lights_of`)
+    for key in ["chasm", "lights"] {
+        if let Some(v) = extra.get(key).filter(|v| !v.is_null()) {
+            header[key] = if key == "chasm" { into_halo_chasm(v, nx, ny, halo)? } else { v.clone() };
+        }
+    }
+    if let Some(a) = extra.get("atmosphere") {
+        header["atmosphere"] = a.clone();
+    }
+    export_area(&name, header, heights, materials, blend.as_flattened(), &imports, check)
+}
+
+/// Exports (or with `check`, only analyses) area `name` from its `header` as the engine reads it (grids counted with its halo,
+/// without its file names, which this gives), its `heights`, `materials` (empty: unpainted) and `blend` layer (two bytes a
+/// sample, empty: none): the editor's export of one area, and each piece of a canvas's. `imports` are the existing areas it is built from, whose assignments must stand.
+pub(super) fn export_area(
+    name: &str,
+    mut header: serde_json::Value,
+    heights: &[u8],
+    materials: &[u8],
+    blend: &[u8],
+    imports: &[String],
+    check: bool,
+) -> Result<serde_json::Value> {
+    // On a team server: a new area can't take an existing area's name, and
+    // anything built from an existing area needs the assignment to stand.
+    guard_new_name(name)?;
+    // (guard_assignment also refuses an import named with anything but a plain name.)
+    guard_assignment(name, imports)?;
+    let dir = if check { exports_dir().join(".check") } else { exports_dir() };
+    std::fs::create_dir_all(&dir)?;
+    // The ground the installed module was last built on, so its objects can follow the terrain's changes.
+    let old = previous_heights(&dir, name);
+    // The last export's header, a check's too: the scratch copy is only the last check's, by which an entrance undone and
+    // redone between checks looked like a taken-out entrance's id given again.
+    // (Freshly imported, not exported since: the installed module has never had this light, whatever the header says.)
+    // (One that can't be read stops the export: taken as none, the area's entrance ids would start again, and a door's tag
+    // could be given twice.)
+    let old_header = match crate::atomic::read(&exports_dir().join(format!("{name}.json"))) {
+        Ok(d) => Some(serde_json::from_slice::<serde_json::Value>(&d).with_context(|| {
+            format!("{name}'s last export ({name}.json in its exports) doesn't parse: nothing was exported; restore it, or remove it to export afresh")
+        })?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => anyhow::bail!("{name}'s last export ({name}.json in its exports) can't be read ({e}): nothing was exported; fix or restore it"),
+    };
+    let just_imported = old_header.as_ref().is_some_and(|h| h["imported"].as_bool() == Some(true));
+    // The entrances (each with its id) and the area's next entrance id, which never goes down: an id is never given twice.
+    let entrance_next = crate::heightmap::next_entrance_id(&header["entrances"], old_header.as_ref())?;
+    let old_settings = old_header.as_ref().filter(|_| !just_imported).map(|h| h["settings"].clone());
+    let old_originals = old_header.as_ref().map(|h| h["originals"].clone()).filter(serde_json::Value::is_object);
+    let old_atmosphere = old_header.filter(|_| !just_imported).map(|h| h["atmosphere"].clone());
+    // (A check works in its own folder and never installs anything: nothing of it needs putting back.)
+    let rollback = (!check).then(|| Rollback::of(&dir, name));
+    crate::atomic::write(&dir.join(format!("{name}.f32")), heights)?;
+    header["data"] = format!("{name}.f32").into();
+    if materials.is_empty() {
+        if let Some(h) = header.as_object_mut() {
+            h.remove("palette");
+        }
+    } else {
+        crate::atomic::write(&dir.join(format!("{name}.materials")), materials)?;
+        header["materials"] = format!("{name}.materials").into();
+    }
+    // (All weights 0 is no layer: the export is the same as without one.)
+    if !materials.is_empty() && blend.chunks(2).any(|p| p[1] > 0) {
+        crate::atomic::write(&dir.join(format!("{name}.blend")), blend)?;
+        header["blend"] = format!("{name}.blend").into();
+    } else {
+        let _ = std::fs::remove_file(dir.join(format!("{name}.blend")));
     }
     header["entranceNextId"] = entrance_next.into();
-    if let Some(water) = extra.get("water") {
-        header["water"] = water.clone();
-    }
     // Without one (an export not from the editor), the last one carries on.
-    if let Some(a) = extra.get("atmosphere").or(old_atmosphere.as_ref().filter(|a| a.is_object())) {
+    if header["atmosphere"].is_null()
+        && let Some(a) = old_atmosphere.as_ref().filter(|a| a.is_object())
+    {
         header["atmosphere"] = a.clone();
     }
     let json = dir.join(format!("{name}.json"));
@@ -291,7 +505,7 @@ pub(super) fn export_request(query: &str, body: &[u8], check: bool) -> Result<se
         settings: old_settings,
         originals: old_originals,
         just_imported,
-        things: extra.get("things").is_some_and(serde_json::Value::is_array),
+        things: header["things"].is_array(),
     };
     let report = crate::generator::export(&json, &before)?;
     if let Some(r) = rollback {
@@ -317,7 +531,8 @@ struct Rollback {
 
 impl Rollback {
     fn of(dir: &Path, name: &str) -> Rollback {
-        let mut paths: Vec<std::path::PathBuf> = ["json", "f32", "materials"].iter().map(|e| dir.join(format!("{name}.{e}"))).collect();
+        let mut paths: Vec<std::path::PathBuf> =
+            ["json", "f32", "materials", "blend"].iter().map(|e| dir.join(format!("{name}.{e}"))).collect();
         paths.extend(crate::workspace::nwn_user_dir().map(|u| u.join("hak").join(format!("{name}.hak"))));
         Rollback::holding(paths)
     }
@@ -370,16 +585,70 @@ impl Drop for Rollback {
     }
 }
 
-/// The heights of the last export of `name`, if its files are complete.
+/// Water bodies `water` as the editor gives them (samples of the area's own grid) counted in a grid `halo` samples wider on each
+/// side: each one's seed and bounds moved by `halo`.
+fn into_halo_water(water: &serde_json::Value, halo: usize) -> serde_json::Value {
+    let mut water = water.clone();
+    if halo == 0 {
+        return water;
+    }
+    for b in water.as_array_mut().into_iter().flatten() {
+        for k in ["i", "j"] {
+            if let Some(v) = b[k].as_u64() {
+                b[k] = (v + halo as u64).into();
+            }
+        }
+        if let Some(bounds) = b["bounds"].as_array_mut() {
+            for v in bounds.iter_mut() {
+                if let Some(x) = v.as_u64() {
+                    *v = (x + halo as u64).into();
+                }
+            }
+        }
+    }
+    water
+}
+
+/// Chasm runs `runs` over an `nx` by `ny` area's samples, counted in a grid `halo` samples wider on each side (a run that
+/// crosses a row's end splits there).
+fn into_halo_chasm(runs: &serde_json::Value, nx: usize, ny: usize, halo: usize) -> Result<serde_json::Value> {
+    if halo == 0 {
+        return Ok(runs.clone());
+    }
+    let mask = crate::heightmap::chasm_of(runs, nx * ny)?;
+    let fw = nx + 2 * halo;
+    let mut out: Vec<[usize; 2]> = Vec::new();
+    for j in 0..ny {
+        let mut i = 0;
+        while i < nx {
+            if !mask[j * nx + i] {
+                i += 1;
+                continue;
+            }
+            let first = i;
+            while i < nx && mask[j * nx + i] {
+                i += 1;
+            }
+            out.push([(j + halo) * fw + first + halo, i - first]);
+        }
+    }
+    Ok(serde_json::json!(out))
+}
+
+/// The heights of the last export of `name`, if its files are complete (with a halo, the area's own out of its middle).
 fn previous_heights(dir: &Path, name: &str) -> Option<crate::heightmap::Heightmap> {
-    let header: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{name}.json"))).ok()?).ok()?;
+    let header: serde_json::Value = serde_json::from_str(&crate::atomic::read_to_string(&dir.join(format!("{name}.json"))).ok()?).ok()?;
     let tiles = header["tiles"].as_u64()? as usize;
     let tiles_y = header["tilesY"].as_u64().map_or(tiles, |v| v as usize);
     let (nx, ny) = (tiles * 16 + 1, tiles_y * 16 + 1);
-    let bytes = std::fs::read(dir.join(format!("{name}.f32"))).ok()?;
-    if bytes.len() != nx * ny * 4 {
+    let halo = header["halo"].as_u64().unwrap_or(0) as usize;
+    let bytes = crate::atomic::read(&dir.join(format!("{name}.f32"))).ok()?;
+    let fw = nx + 2 * halo;
+    if bytes.len() != fw * (ny + 2 * halo) * 4 {
         return None;
     }
+    let bytes: Vec<u8> =
+        (0..ny).flat_map(|j| bytes[((j + halo) * fw + halo) * 4..((j + halo) * fw + halo + nx) * 4].iter().copied()).collect();
     Some(crate::heightmap::Heightmap {
         name: name.to_string(),
         tiles,
@@ -389,6 +658,7 @@ fn previous_heights(dir: &Path, name: &str) -> Option<crate::heightmap::Heightma
         height: ny,
         data: bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
         materials: Vec::new(),
+        blend: Vec::new(),
         palette: Vec::new(),
         atmosphere: None,
         things: Vec::new(),
@@ -396,13 +666,19 @@ fn previous_heights(dir: &Path, name: &str) -> Option<crate::heightmap::Heightma
         originals: None,
         water: Vec::new(),
         shadow: None,
+        lights: Vec::new(),
         entrances: Vec::new(),
         objects: Vec::new(),
+        ambience: Vec::new(),
         underground: false,
         interior: false,
         roof: None,
         ceiling: Vec::new(),
+        rim: Vec::new(),
         serial: 0,
+        halo: None,
+        tag_prefix: name.to_string(),
+        normals: Default::default(),
     })
 }
 
@@ -411,7 +687,7 @@ const TILES: std::ops::RangeInclusive<usize> = 3..=32;
 
 /// The header of `name`'s last export (`<name>.json` in the exports folder), the file a publish or a package is built from.
 fn exported(name: &str) -> Result<serde_json::Value> {
-    std::fs::read(exports_dir().join(format!("{name}.json")))
+    crate::atomic::read(&exports_dir().join(format!("{name}.json")))
         .ok()
         .and_then(|d| serde_json::from_slice(&d).ok())
         .with_context(|| format!("{name} hasn't been exported yet"))
@@ -439,7 +715,9 @@ fn areas_in_module(module: &str) -> Vec<String> {
     for e in std::fs::read_dir(exports_dir()).into_iter().flatten().flatten() {
         let file = e.file_name().to_string_lossy().into_owned();
         let Some(name) = file.strip_suffix(".json").filter(|n| area_name_ok(n)) else { continue };
-        let Some(h) = std::fs::read(e.path()).ok().and_then(|d| serde_json::from_slice::<serde_json::Value>(&d).ok()) else { continue };
+        let Some(h) = crate::atomic::read(&e.path()).ok().and_then(|d| serde_json::from_slice::<serde_json::Value>(&d).ok()) else {
+            continue;
+        };
         if h["tiles"].is_u64() && h["module"].as_str().unwrap_or(name) == module {
             names.push(name.to_string());
         }
@@ -494,8 +772,15 @@ fn package_areas(name: &str, whole: bool, dry: bool) -> Result<(Vec<String>, Vec
         vec![name.to_string()]
     };
     anyhow::ensure!(!names.is_empty(), "no area has been exported");
+    let findings = checked_areas(&names, dry)?;
+    Ok((names, findings))
+}
+
+/// Each of `names` checked as a publish checks it (name guard, assignment, the pre-publish findings, each named when there are
+/// several). Errors stop it unless `dry`.
+pub(super) fn checked_areas(names: &[String], dry: bool) -> Result<Vec<crate::validate::Finding>> {
     let mut findings = Vec::new();
-    for n in &names {
+    for n in names {
         guarded_export(n)?;
         for mut f in crate::publish::findings(n)? {
             if names.len() > 1 {
@@ -505,7 +790,7 @@ fn package_areas(name: &str, whole: bool, dry: bool) -> Result<(Vec<String>, Vec
         }
     }
     refuse_errors(&findings, dry)?;
-    Ok((names, findings))
+    Ok(findings)
 }
 
 /// What a package of `name` (or its module) would hold, and what the check found.
@@ -552,7 +837,7 @@ fn version_request(name: &str, note: Option<String>) -> Result<serde_json::Value
     anyhow::ensure!(area_name_ok(name), "bad area name {name:?}");
     guard_new_name(name)?;
     let user = crate::workspace::acting_user();
-    let body = std::fs::read(areas_dir().join(format!("{name}.json"))).with_context(|| format!("{name} hasn't been saved yet"))?;
+    let body = crate::atomic::read(&areas_dir().join(format!("{name}.json"))).with_context(|| format!("{name} hasn't been saved yet"))?;
     let v: serde_json::Value = serde_json::from_slice(&body).context("the saved area isn't JSON")?;
     // The working copy, not the export: a version saves what the builder has now, so it is what must stand.
     guard_area(name, &v)?;
@@ -597,6 +882,33 @@ mod tests {
         for p in paths {
             crate::atomic::write(p, b"new").unwrap();
         }
+    }
+
+    #[test]
+    fn the_editor_s_water_and_chasm_move_into_the_halo_s_grid() {
+        let water = serde_json::json!([{ "i": 3, "j": 4, "level": 2.5, "bounds": [0, 1, 10, 12] }]);
+        let moved = into_halo_water(&water, 16);
+        assert_eq!(moved, serde_json::json!([{ "i": 19, "j": 20, "level": 2.5, "bounds": [16, 17, 26, 28] }]));
+        assert_eq!(into_halo_water(&water, 0), water);
+        // A 4 by 3 grid: a run from the end of row 0 into row 1 splits at the row's end.
+        let runs = serde_json::json!([[2, 4], [11, 1]]);
+        let fw = 4 + 2 * 16;
+        let at = |i: usize, j: usize| (j + 16) * fw + i + 16;
+        assert_eq!(into_halo_chasm(&runs, 4, 3, 16).unwrap(), serde_json::json!([[at(2, 0), 2], [at(0, 1), 2], [at(3, 2), 1]]));
+    }
+
+    #[test]
+    fn the_last_export_s_heights_are_the_area_s_out_of_its_halo() {
+        let dir = std::env::temp_dir().join(format!("landscaper-prev-halo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (n, halo) = (49, 16);
+        let fw = n + 2 * halo;
+        let heights: Vec<u8> = (0..fw * fw).flat_map(|k| ((k % fw) as f32).to_le_bytes()).collect();
+        std::fs::write(dir.join("a.f32"), heights).unwrap();
+        std::fs::write(dir.join("a.json"), serde_json::json!({ "tiles": 3, "halo": halo }).to_string()).unwrap();
+        let hm = previous_heights(&dir, "a").unwrap();
+        assert_eq!((hm.width, hm.data.len()), (n, n * n));
+        assert_eq!((hm.data[0], hm.data[n - 1]), (16.0, 64.0));
     }
 
     #[test]

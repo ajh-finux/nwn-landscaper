@@ -8,17 +8,68 @@ needs the toolset.
 1. **Start.** *New area* (size, a start from flat, hills, a cave or an interior, or a sample descending crypt, dungeon or cave to
    look at and change) or *Import* an existing area to rework, or upload your own `.mod` or `.erf` and import areas from it.
    Several areas can share a module. Areas are 3 to 32 tiles (10 m each) a side; a bigger one can't be imported. A new area
-   never replaces one of the same name without asking.
-2. **Shape and paint the ground.** Raise, Lower, Smooth, Flatten, Paint, Water, Entrance (cave mouths), Scatter and Place (props and
-   baked scenery), and for caves and interiors Dig and Room (passages and chambers cut out of the rock), Ramp (a ramp or stairs
-   between two levels) and Descent (a whole switchback descent at once); see *Caves, interiors and descents* below. The editor shows
-   what will be walkable and flags ground creatures would struggle with.
+   never replaces one of the same name without asking. For a landscape larger than one area, start a canvas (*Canvases*,
+   below).
+2. **Shape and paint the ground.** Raise, Lower, Smooth, Flatten, Paint, Water, Chasm (a bottomless drop, see *Chasms* below),
+   Entrance (cave mouths), Scatter and Place (props and baked scenery), and for caves and interiors Dig and Room (passages and
+   chambers cut out of the rock), Ramp (a ramp or stairs between two levels) and Descent (a whole switchback descent at once); see
+   *Caves, interiors and descents* below. The editor shows what will be walkable and flags ground creatures would struggle with.
 3. **Put things in it** (the Things tool, below).
 4. **Set the area up:** its name, tag, scripts, flags, weather, lighting, music and ambient sound, load screen and variables.
 5. **Check** (live, and again when you publish).
 6. **Export to NWN.** This builds the area into a module and hak in your NWN user folder (on a team server, your workspace) that
    you can open in the toolset or the game.
 7. **Hand it over:** *Publish* (pull requests, with a review service) or *Package for your module* (a zip to commit yourself).
+
+## Canvases
+
+A canvas is one landscape larger than an area, up to 128 by 128 tiles, sculpted and painted whole and cut into areas, the
+*pieces* ([the design](DESIGN-canvas-cut.md); [the handbook's page](handbook/canvases.md)).
+
+- **File → New canvas** (a name of 1 to 7 characters, a size, a start of hills or flat ground) or **File → Make a canvas from
+  this area**. A canvas's name can't be an area's.
+- **Make a canvas from this area** puts the open outdoor area on a new canvas as its first piece, named as the area and where
+  it was, with room round it (8 tiles a side unless you change it, 5 at least: the band's width). The band becomes the canvas's
+  ground round the piece and its outer edge carries on past it; the soft paint's second texture and weight, the water, objects,
+  things, entrances, ambience, lights, settings and atmosphere all come along, and the canvas keeps the area's name as the
+  start of its tags, so doors keep their tags. Exporting that piece builds the same area. The area itself is not changed. A
+  cave or an interior can't become a canvas.
+- Every sculpting and painting tool works on a canvas, with undo. It is drawn at full detail round the camera and at a quarter
+  beyond (**Full detail near** turns that off), and saves send only the 16 by 16 tile blocks a change reached.
+- **Pieces** cuts it: drag across it to cut out a piece, drag a cut to move it, join two pieces, lay a grid, leave gaps, rename.
+  A piece is 3 to 32 tiles a side; the panel lists what changes piece while you drag, and tags never change with it. **Open
+  this piece** edits one piece at full detail with its neighbours' ground round it, and **Check paths (all pieces)** checks
+  every piece and whether each can be walked into through the crossings.
+- **Export to NWN** with a canvas open exports every piece into one module named after it, with transitions along the cuts,
+  and checks the routes across them; **Publish to the team…** sends the pieces that changed as one request. On the command
+  line, `landscaper canvas-export <canvas>` does the export and `--check` the checks.
+
+## Chasms
+
+The toolset's outdoor tilesets block the way only with what rises: trees, mountains, walls, water. A chasm drops away: a canyon
+rim nobody climbs down, a gap between two ledges, a plateau or an island standing over nothing.
+
+- **Chasm** opens one under the brush; Shift-drag fills it in, the ground as it was. *Along the whole edge* opens one the brush
+  size wide all round the area. Chasms don't reach into the band round the area yet (*The band round the area*, below): lower
+  the band past the edge to keep the drop going there.
+- The ground there drops 20 m under the rim (the nearest ground that isn't chasm), its walls fade to black from the rim down and
+  its floor is black, so no camera angle shows a bottom; the game's fog takes the rest. Nothing walks in it or on its edge, and
+  the path check sends no route into it. Water stops at it.
+- **To cross one**, leave a strip of ground across it at least 6 m wide, over the middle of a tile's edge, as for a cave passage.
+- In a cave or an interior it opens only in dug floor, so it stops at the walls; the ceiling over it stays where it was.
+
+## The band round the area
+
+Every outdoor area has a band of ground 50 m wide round it, which the game shows past the area's edge. Nobody walks on it and it
+is never built into tiles.
+
+- Raise, Lower, Smooth, Flatten and Paint shape and paint it where the brush reaches past the edge, with undo. The area's water
+  runs on into it where its ground is lower.
+- A new area's band, and an old area's when it is first opened, carries the area's edge straight out until you shape it.
+- The texture mix, chasms, Dig and objects don't reach into it yet.
+- The export draws it past the edge in the game out to 50 m, fading into the fog colour from 25 m, with trees farther than 25 m
+  out as crossed pictures.
+- Caves and interiors have none.
 
 ## Caves, interiors and descents
 
@@ -49,10 +100,11 @@ A cave or an interior starts as solid rock. You cut rooms and passages out of it
   taking another entrance out renames nothing, and transitions and scripts can name these doors. When you take an entrance out,
   the next export removes its door from the module and the export's report lists it; doors you placed yourself in the toolset
   are never removed. A transition elsewhere that led to the removed door still names it and leads nowhere: change it yourself.
-- **Long descents and click-to-move.** The game's pathfinder gives up on a route after a fixed search budget: in tests a click worked
-  for a path of about 260 m and failed at about 330 m. A descent with many long halls therefore can't be crossed in one click (the
-  character walks a few metres and stops), though walking by hand or clicking in shorter hops is fine. The path check in the editor
-  reports these as routes that stop short; keep each hop under about 250 m, or accept it, as long tunnels are fine to walk.
+- **Long descents and click-to-move.** The game's route search gives up when the way is about 20 tiles (200 m) longer than going
+  straight across the tiles between its ends, so a click from one end of a long descent to the other walks a few metres and
+  stops. Shorter clicks along the way get there, and so does walking with the keys. The path check tries those shorter clicks
+  for each route that stops: when they get there, it counts the route as too long for one click (the report's `long_routes`,
+  with how many clicks) instead of blocked, and the editor says the paths are OK. The sample descents have such routes.
 
 ## Things
 
@@ -117,13 +169,15 @@ A transition needs both ends, and the existing end is a rework of an existing ar
 
 Open the exported module in the toolset or the game. With a review service that runs a dev server, **Try on dev** in the
 Publish dialog puts the area, or its whole module, on dev with no restart; walk in with `;forge <area>`. New scripts can't be
-tried on dev: they go through Publish.
+tried on dev: they go through Publish. Try on dev takes an area of any size, even one too large to publish, so you can walk a
+big area and check its frame rate before you cut it down.
 
 ## Handing over
 
 Either way it is what your **last export** built, so export again after any change. The dialog first runs the checks above.
 
-- **Package for your module:** a zip in the layout of your module's source: the area files, tile files, the shared texture library,
+- **Package for your module:** a zip in the layout of your module's source: the area files, tile files, the shared texture library
+  (and the skies' hak when the area has a Landscaper sky),
   new blueprints, conversations and scripts, `module.ifo.json` with a new area added, and a `MANIFEST.md`.
 - **Publish:** the same files as pull requests for review, with a note for the reviewers. A reworked area's PR says what changed
   against the module's copy. Nothing is merged by the Landscaper.

@@ -12,11 +12,11 @@ use mg_resman::ResKey;
 use mg_set::Tileset;
 
 use super::{
-    MINIMAP, Painter, SHADOW_MAP, bake_size, baked_name, choose_path_nodes, crlf, edge, entrance, hak_name, in_parallel, minimap,
-    minimap_name, set_file, shadow_map, shadow_name, shadow_strength, start_point, surfaced, tile_level, tile_model, tile_name, tile_wok,
-    tiles_x, tiles_y, tileset_name, walkmesh,
+    MINIMAP, Painter, SHADOW_MAP_FINE, bake_size, baked_name, choose_path_nodes, crlf, edge, entrance, hak_name, in_parallel, minimap,
+    minimap_name, progress, set_file, shadow_kept, shadow_map, shadow_name, shadow_strength, start_point, surfaced, tile_level, tile_model,
+    tile_name, tile_wok, tiles_x, tiles_y, tileset_name, walkmesh,
 };
-use crate::{atmosphere, heightmap, import, models, objects, paint, settings, shared, textures, things, workspace};
+use crate::{atmosphere, heightmap, import, models, objects, paint, settings, shared, skies, textures, things, workspace};
 
 /// The import the current terrain comes from (its palette or objects name one: `@import:<name>`), if any.
 fn import_name() -> Option<String> {
@@ -91,6 +91,32 @@ fn onload_script(walks: &[TestWalk]) -> String {
     )
 }
 
+/// What each of `tiles` has to make (its ground and shadows, unless a past export's are kept) and its baked objects' triangles:
+/// the export's estimate, made before the tiles start.
+fn tile_work(tiles: &[(usize, usize)], painter: Option<&Painter>, strength: f32) -> Vec<progress::TileWork> {
+    let (nx, ny) = (tiles_x(), tiles_y());
+    let mut tris = vec![0usize; nx * ny];
+    if let Some(scene) = objects::scene() {
+        // (Each object's triangles on the tile of its middle: most stand inside one.)
+        for o in scene.objects.iter().filter(|o| o.baked && !o.halo) {
+            let at = |lo: f32, hi: f32, n: usize| ((lo + hi) / 2.0 / super::TILE).floor().clamp(0.0, (n - 1) as f32) as usize;
+            tris[at(o.min[1], o.max[1], ny) * nx + at(o.min[0], o.max[0], nx)] += o.positions.len() / 3;
+        }
+    }
+    in_parallel(tiles, |(tx, ty)| progress::TileWork {
+        bake: painter.is_some_and(|p| p.baked(tx, ty) && p.blend_paints(tx, ty).is_none() && !p.bake_kept(tx, ty, bake_size())),
+        shadow: strength > 0.0 && !shadow_kept(tx, ty, strength),
+        ktri: tris[ty * nx + tx] as f64 / 1000.0,
+        smaller: painter.is_some_and(|p| p.hm.smaller_download()),
+    })
+}
+
+/// One tile's part of the hak, or (an original tile an import keeps) only its minimap from the terrain, for the area's picture.
+enum Made {
+    Built(Box<TileFiles>),
+    Kept(mg_image::Rgba),
+}
+
 /// One tile's part of the hak, made on its own thread.
 struct TileFiles {
     name: String,
@@ -102,6 +128,9 @@ struct TileFiles {
     shadow: Option<mg_image::Rgba>,
     shadow_dds: Option<Vec<u8>>,
     baked: Option<Vec<u8>>,
+    /// Blended ground: its score maps (TGA) in place of a baked texture, and how many paints it mixes.
+    maps: Vec<(String, Vec<u8>)>,
+    paints: usize,
     mini: mg_image::Rgba,
     compiled: mg_mdl::compile::Compiled,
     wok: Vec<u8>,
@@ -121,8 +150,40 @@ fn whole_of(minimaps: &[mg_image::Rgba]) -> mg_image::Rgba {
     whole
 }
 
+/// An exported module's haks, first highest: `ours` (the area's and the shared one), then `original`'s (an imported area's
+/// module's), then the editor's (`editor`), each once (the first place a name comes, whatever its case).
+pub(crate) fn module_haks(ours: &[String], original: impl IntoIterator<Item = String>, editor: Vec<String>) -> Vec<String> {
+    let mut list: Vec<String> = Vec::new();
+    for h in ours.iter().cloned().chain(original).chain(editor) {
+        if !list.iter().any(|l| l.eq_ignore_ascii_case(&h)) {
+            list.push(h);
+        }
+    }
+    list
+}
+
+/// The haks an area's module lists first: the area's own (`hak`), the shared texture library, and the skies' when the area has a
+/// Landscaper sky (`sky`).
+pub(crate) fn our_haks(hak: &str, sky: bool) -> Vec<String> {
+    let mut list = vec![hak.to_string(), shared::HAK.to_string()];
+    if sky {
+        list.push(skies::HAK.to_string());
+    }
+    list
+}
+
 /// Generates the loaded area's tileset, hak and module into `out_dir`, on the export's threads. `test` is the module's test
 /// script (`test_path`): None, the built-in walks; `Some("")`, none (an export to build on, not for `mg test`).
+/// The last export's ground for its report ([`ground_report`]): how it was drawn, its tiles blended and baked, its hak's size.
+static GROUND: std::sync::Mutex<Option<serde_json::Value>> = std::sync::Mutex::new(None);
+
+/// What the report says of the ground: the area's choices (`drawn`, "baked" or "blended"; `smaller_download`), and after an
+/// export its tiles drawn each way and its hak's size in bytes.
+pub(crate) fn ground_report(hm: &heightmap::Heightmap, built: bool) -> serde_json::Value {
+    let last = if built { GROUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() } else { None };
+    last.unwrap_or_else(|| serde_json::json!({ "drawn": hm.ground().name(), "smaller_download": hm.smaller_download() }))
+}
+
 pub(crate) fn generate(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     super::plan::as_export(|| build(out_dir, test))
 }
@@ -130,7 +191,9 @@ pub(crate) fn generate(out_dir: &std::path::Path, test: Option<&str>) -> Result<
 /// [`generate`]'s work, run as an export (on every core unless `--jobs` says otherwise).
 fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     let gen_start = std::time::Instant::now();
-    let game = models::open_game(nwn_bake::game::Haks::None, nwn_bake::game::Tlk::None)?;
+    // The editor's game, with its haks: the object-mode placeables' blueprints and the things' come from them, as the editor
+    // showed them.
+    let game = models::game()?;
     let mut owned: Vec<(ResRef, ResType, Vec<u8>)> = Vec::new();
 
     let lap = |what: &str| {
@@ -143,14 +206,16 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     let painter = Painter::load()?;
     lap("textures loaded");
     let strength = shadow_strength();
-    // The library textures, the entrance black and the shadow shaders are in the shared hak.
+    // The library textures, the entrance black and the tile shaders are in the shared hak.
     shared::ensure(&workspace::nwn_user_dir().context("no user dir")?.join("hak"))?;
     lap("shared hak");
     let (mut walk_faces, mut render_bytes, mut most, mut baked) = (0, 0, 0, 0);
+    let (mut blended, mut blend_bytes, mut paints_hist) = (0usize, 0usize, std::collections::BTreeMap::<usize, usize>::new());
+    *GROUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     // Each tile's minimap from the terrain alone, row by row from the south: what the hak has until the area is drawn from above.
     let mut terrain_minimaps = Vec::with_capacity(tiles_x() * tiles_y());
     // And its baked shadows.
-    let mut shadows = mg_image::Rgba::new(SHADOW_MAP * tiles_x() as u32, SHADOW_MAP * tiles_y() as u32);
+    let mut shadows = mg_image::Rgba::new(SHADOW_MAP_FINE * tiles_x() as u32, SHADOW_MAP_FINE * tiles_y() as u32);
     let timing = std::env::var_os("LS_TIMING").is_some();
     // LS_DUMP: each baked texture as a PNG and each model's text beside the export, to look at.
     let dump = std::env::var_os("LS_DUMP").is_some();
@@ -159,19 +224,61 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     let tiles: Vec<(usize, usize)> = (0..tiles_y()).flat_map(|ty| (0..tiles_x()).map(move |tx| (tx, ty))).collect();
     // (The plan first: worked out once, for every tile.)
     super::area_plan();
+    // The particle placements, by tile.
+    let ambience = super::ambience_plan();
+    let pack = crate::ambience::installed().ok();
+    if ambience.placements > 0 {
+        println!("{}", ambience.summary());
+        for s in &ambience.skipped {
+            eprintln!(
+                "  ambience at ({:.1}, {:.1}){}: {}",
+                s.at[0],
+                s.at[1],
+                if s.count > 1 { format!(" and {} more", s.count - 1) } else { String::new() },
+                s.why
+            );
+        }
+    }
+    // The edge scenery over the halo (LS_NO_EDGE: none; a cave has none).
+    let underground = heightmap::current().is_some_and(|h| h.underground);
+    let edges = std::env::var_os("LS_NO_EDGE").is_none() && !underground;
+    let overhang = if edges { super::overhang::Overhang::plan(dump.then_some(out_dir))? } else { None };
     lap("planned");
+    // (The browser's engine works on one thread, whatever it is told.)
+    let threads = if cfg!(target_family = "wasm") { 1 } else { crate::config::export_threads() };
+    progress::tiles(tile_work(&tiles, painter.as_ref(), strength), threads);
     let pre_loop = gen_start.elapsed().as_secs_f32();
     let no_surfaces = std::env::var_os("LS_NO_SURFACES").is_some();
+    let full_walkmesh = std::env::var_os("LS_FULL_WALKMESH").is_some();
     // Thread time of each step, summed over the tiles (LS_TIMING).
     let ph: [std::sync::atomic::AtomicU64; 6] = Default::default();
-    let made = in_parallel(&tiles, |(tx, ty)| -> Result<TileFiles> {
+    let made = in_parallel(&tiles, |(tx, ty)| -> Result<Made> {
+        // (Cancelled: the tiles left go by at once, and the export fails before anything is installed.)
+        progress::check()?;
+        // An original tile kept as it was: its model is the original tileset's, nothing of it goes in the hak.
+        if crate::keep::kept(tx, ty).is_some() {
+            let mini = minimap(tx, ty, painter.as_ref());
+            progress::tile_done(ty * tiles_x() + tx);
+            return Ok(Made::Kept(mini));
+        }
         let mut mark = std::time::Instant::now();
         let mut phase = |i: usize| {
             ph[i].fetch_add(mark.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
             mark = std::time::Instant::now();
         };
+        let blend = painter.as_ref().and_then(|p| p.blend_paints(tx, ty));
+        let paints = painter.as_ref().map_or(0, |p| p.tile_materials(tx, ty).len());
+        let maps: Vec<(String, Vec<u8>)> = match (&painter, &blend) {
+            (Some(p), Some(paints)) => p
+                .score_maps(tx, ty, paints, super::painter::maps_size(paints))
+                .iter()
+                .enumerate()
+                .map(|(k, img)| (super::painter::score_map_name(tx, ty, k), super::painter::tga32(img)))
+                .collect(),
+            _ => Vec::new(),
+        };
         let baked = match &painter {
-            Some(p) if p.baked(tx, ty) => Some(p.baked_dds(tx, ty, bake_size())),
+            Some(p) if p.baked(tx, ty) && blend.is_none() => Some(p.baked_dds(tx, ty, bake_size())),
             _ => None,
         };
         phase(3);
@@ -180,13 +287,16 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         phase(2);
         let name = tile_name(tx, ty);
         let raw = walkmesh(tx, ty);
-        let faces = raw.faces.len();
         // The game's surfaces from here on (the plan knows walkable or not).
         // LS_NO_SURFACES: grass and non-walkable only (experiments).
         let w = if no_surfaces { raw } else { surfaced(&raw, tx, ty, painter.as_ref()) };
+        // Fewer faces where it is plain, the same ground and surfaces (LS_FULL_WALKMESH: the plan's, to compare).
+        let w = if full_walkmesh { w } else { w.simplified() };
+        let faces = w.faces.len();
         phase(0);
         let mut mtrs = Vec::new();
-        let text = tile_model(&name, tx, ty, &w, painter.as_ref(), strength > 0.0, &mut mtrs);
+        let particles = pack.zip(ambience.tiles.get(&(tx, ty))).map(|(p, b)| (b.as_slice(), p));
+        let text = tile_model(&name, tx, ty, &w, painter.as_ref(), strength > 0.0, &mut mtrs, particles, overhang.as_ref());
         phase(1);
         let mini = minimap(tx, ty, painter.as_ref());
         phase(4);
@@ -194,25 +304,53 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         let wok = crlf(&tile_wok(&name, &w));
         phase(5);
         let text = dump.then_some(text);
-        Ok(TileFiles { name, faces, text, mtrs, shadow, shadow_dds, baked, mini, compiled, wok })
+        progress::tile_done(ty * tiles_x() + tx);
+        Ok(Made::Built(Box::new(TileFiles { name, faces, text, mtrs, shadow, shadow_dds, baked, maps, paints, mini, compiled, wok })))
     });
     let ph = ph.map(|n| n.into_inner() as f32 / 1e9);
+    progress::tiles_end(f64::from(ph[3]), f64::from(ph[2]), f64::from(ph[0] + ph[1] + ph[4] + ph[5]));
+    progress::step("hak")?;
+    let mut kept = 0;
     for ((tx, ty), tile) in tiles.iter().copied().zip(made) {
-        let TileFiles { name, faces, text, mtrs, shadow, shadow_dds, baked: baked_dds, mini, compiled, wok } = tile?;
+        let TileFiles { name, faces, text, mtrs, shadow, shadow_dds, baked: baked_dds, maps, paints, mini, compiled, wok } = match tile? {
+            Made::Built(t) => *t,
+            Made::Kept(mini) => {
+                terrain_minimaps.push(mini);
+                kept += 1;
+                continue;
+            }
+        };
+        if paints > 0 {
+            *paints_hist.entry(paints).or_insert(0usize) += 1;
+        }
+        blended += usize::from(!maps.is_empty());
+        for (map, tga) in maps {
+            if dump {
+                paint::write_png(&out_dir.join(format!("{map}.png")), &mg_image::read(ResType::TGA, &tga)?.to_rgba())?;
+            }
+            blend_bytes += tga.len();
+            owned.push((ResRef::from_str(&map)?, ResType::TGA, tga));
+            owned.push((ResRef::from_str(&map)?, ResType::TXI, b"clamp 3\r\n".to_vec()));
+        }
         walk_faces += faces;
         most = most.max(faces);
         if let (Some(map), Some(dds)) = (shadow, shadow_dds) {
-            let row = (SHADOW_MAP * tiles_x() as u32 * 4) as usize;
-            for y in 0..SHADOW_MAP as usize {
-                let at = (ty * SHADOW_MAP as usize + y) * row + tx * SHADOW_MAP as usize * 4;
-                shadows.data[at..at + SHADOW_MAP as usize * 4]
-                    .copy_from_slice(&map.data[y * SHADOW_MAP as usize * 4..][..SHADOW_MAP as usize * 4]);
+            // (Each tile at the finer size, a coarse map's pixels doubled.)
+            let (n, step) = (SHADOW_MAP_FINE as usize, (SHADOW_MAP_FINE / map.width) as usize);
+            let row = n * tiles_x() * 4;
+            for y in 0..n {
+                for x in 0..n {
+                    let at = (ty * n + y) * row + (tx * n + x) * 4;
+                    let from = ((y / step) * map.width as usize + x / step) * 4;
+                    shadows.data[at..at + 4].copy_from_slice(&map.data[from..from + 4]);
+                }
             }
             owned.push((ResRef::from_str(&shadow_name(tx, ty))?, ResType::DDS, dds));
             owned.push((ResRef::from_str(&shadow_name(tx, ty))?, ResType::TXI, b"clamp 3\r\n".to_vec()));
-            for (mat, text) in mtrs {
-                owned.push((ResRef::from_str(&mat)?, ResType::MTR, text.into_bytes()));
-            }
+        }
+        // (with shadows off, library textures and a chasm's walls still have theirs: the triplanar shader, the fade)
+        for (mat, text) in mtrs {
+            owned.push((ResRef::from_str(&mat)?, ResType::MTR, text.into_bytes()));
         }
         if let Some(dds) = baked_dds {
             if dump {
@@ -248,16 +386,49 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     if strength > 0.0 {
         paint::write_png(&out_dir.join("shadows.png"), &shadows)?;
     }
-    // The scenery the client draws beyond the edge (LS_NO_EDGE: none).
+    // The halo's pictures and materials, and the tree cards' atlases (named by their model: the same in every area).
+    if let Some(o) = &overhang {
+        let mut halo_bytes = [0usize; 2];
+        for (name, t, data) in o.textures(painter.as_ref()).into_iter().flatten() {
+            halo_bytes[usize::from(t == ResType::MTR)] += data.len();
+            if t != ResType::MTR {
+                owned.push((ResRef::from_str(&name)?, ResType::TXI, b"clamp 3\r\n".to_vec()));
+            }
+            owned.push((ResRef::from_str(&name)?, t, data));
+        }
+        println!("edge scenery pictures: {} bytes (materials {} bytes)", halo_bytes[0], halo_bytes[1]);
+        let (mtrs, atlases) = o.materials();
+        for (name, mtr) in mtrs {
+            owned.push((ResRef::from_str(&name)?, ResType::MTR, mtr.into_bytes()));
+        }
+        for (name, dds) in atlases {
+            owned.push((ResRef::from_str(&name)?, ResType::DDS, dds));
+        }
+        let c = &o.counts;
+        let get = |a: &std::sync::atomic::AtomicUsize| a.load(std::sync::atomic::Ordering::Relaxed);
+        println!(
+            "edge scenery: {} triangles past the edge (ground {}, water {}, {} trees as models {}, {} as cards {})",
+            get(&c.ground) + get(&c.water) + get(&c.trees) + get(&c.cards),
+            get(&c.ground),
+            get(&c.water),
+            get(&c.model_trees),
+            get(&c.trees),
+            get(&c.card_trees),
+            get(&c.cards)
+        );
+    }
+    // The scenery the client draws beyond the edge (LS_NO_EDGE: none): with a halo, empty (the boundary tiles draw it).
     // (A cave has no edge scenery: its border is off, see generate's area.)
-    let underground = heightmap::current().is_some_and(|h| h.underground);
-    if std::env::var_os("LS_NO_EDGE").is_none() && !underground {
-        for (name, text) in edge::models(painter.as_ref()) {
+    if edges {
+        for (name, text, mtrs) in edge::models(painter.as_ref(), overhang.is_some()) {
             let compiled = mg_mdl::compile::compile(text.as_bytes(), &Default::default()).with_context(|| format!("compiling {name}"))?;
             if dump {
                 std::fs::write(out_dir.join(format!("{name}.mdl.txt")), &text)?;
             }
             owned.push((ResRef::from_str(&name)?, ResType::MDL, compiled.binary));
+            for (mat, text) in mtrs {
+                owned.push((ResRef::from_str(&mat)?, ResType::MTR, text.into_bytes()));
+            }
         }
         owned.push((ResRef::from_str(&format!("{}_edge", tileset_name()))?, ResType::TWODA, crlf(&edge::table())));
     }
@@ -266,6 +437,12 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         used.sort_unstable();
         used.dedup();
         println!("textures: {} from the library (shared hak), {baked} tiles baked at {} px", used.len(), bake_size());
+        println!("tiles by paints mixed: {paints_hist:?}");
+        println!(
+            "ground: {}, {blended} tiles blended ({blend_bytes} bytes of score maps), download {}",
+            p.hm.ground().name(),
+            if p.hm.smaller_download() { "smaller" } else { "standard" }
+        );
     }
     // An import's tileset textures (its cliffs' and objects'): they may only be in its module's haks.
     if let Some(hm) = heightmap::current() {
@@ -296,6 +473,12 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
             }
         }
     }
+    // The particle pack's own textures, for the kinds baked in.
+    if let Some(pack) = pack {
+        for (name, data) in pack.textures_for(&ambience.kinds()) {
+            owned.push((ResRef::from_str(&name)?, ResType::TGA, data));
+        }
+    }
     let nodes = choose_path_nodes();
     let set = set_file(&nodes);
     owned.push((ResRef::from_str(&tileset_name())?, ResType::SET, crlf(&set)));
@@ -317,12 +500,18 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     println!(
         "hak: {} ({} tiles, {walk_faces} walkmesh faces (at most {most} a tile), {render_bytes} bytes of models)",
         hak_path.display(),
-        tiles_x() * tiles_y()
+        tiles_x() * tiles_y() - kept
     );
+    if let Some(k) = crate::keep::plan() {
+        println!("original tiles: {kept} kept as the {} tileset's own, {} rebuilt", k.tileset, tiles_x() * tiles_y() - kept);
+        for n in &k.notes {
+            println!("  {n}");
+        }
+    }
 
     // The module: one area on the generated tileset, each cell its own tile.
     let mut rng = fastrand::Rng::with_seed(1);
-    let mut m = new_module(&game, "Landscaper", &mut rng)?;
+    let mut m = new_module(game, "Landscaper", &mut rng)?;
     let tileset = Tileset::parse(set.as_bytes(), game.codepage())?;
     // Named after the area: several of them can share a module.
     let area_name = heightmap::current().map_or_else(|| "Landscape".to_string(), |h| h.name.clone());
@@ -331,7 +520,7 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         // Control: BioWare's rural tiles, water painted down the middle
         // (corners x=2, y=2..4), dry land to the south to walk around it.
         let spec = AreaSpec { name: "Landscape".into(), tileset: ResRef::from_str("ttr01")?, width: 4, height: 4 };
-        let area = mg_module::new::add_area(&mut m, &game, &spec, &mut rng)?;
+        let area = mg_module::new::add_area(&mut m, game, &spec, &mut rng)?;
         let key = ResKey { resref: area, restype: ResType::ARE };
         let mut are = m.gff(&key).context("no area")??;
         let set_data = game.resman.get(&ResKey { resref: ResRef::from_str("ttr01")?, restype: ResType::SET })?;
@@ -377,15 +566,43 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         println!("control module (ttr01 + water): {}", names.join(" "));
         return Ok(());
     }
-    let area = add_area_of(&mut m, &game, &spec, &tileset, &mut rng)?;
+    let area = add_area_of(&mut m, game, &spec, &tileset, &mut rng)?;
     let are_key = ResKey { resref: area, restype: ResType::ARE };
     let mut are = m.gff(&are_key).context("no area")??;
+    // The Light brush's colours (none: black, as before).
+    let lights = heightmap::current().map_or_default(|h| h.lights.clone());
     let tiles = are.root.list_mut("Tile_List").context("no Tile_List")?;
+    let keep = crate::keep::plan();
     for (i, t) in tiles.iter_mut().enumerate() {
+        // An original tile kept as it was: placed, lit and animated as the original area had it.
+        if let Some(k) = keep.as_ref().and_then(|p| p.tiles.get(i)).and_then(Option::as_ref) {
+            t.set("Tile_ID", Value::Int(i as i32));
+            t.set("Tile_Orientation", Value::Int(i32::from(k.orientation)));
+            t.set("Tile_Height", Value::Int(k.height));
+            for (f, v) in [
+                "Tile_MainLight1",
+                "Tile_MainLight2",
+                "Tile_SrcLight1",
+                "Tile_SrcLight2",
+                "Tile_AnimLoop1",
+                "Tile_AnimLoop2",
+                "Tile_AnimLoop3",
+            ]
+            .into_iter()
+            .zip(k.are)
+            {
+                t.set(f, Value::Byte(v));
+            }
+            continue;
+        }
+        let [l1, l2] = lights.get(i).copied().unwrap_or_default();
+        t.set("Tile_MainLight1", Value::Byte(l1));
+        t.set("Tile_MainLight2", Value::Byte(l2));
         t.set("Tile_ID", Value::Int(i as i32));
         t.set("Tile_Orientation", Value::Int(0));
         t.set("Tile_Height", Value::Int(tile_level(i % tiles_x(), i / tiles_x())));
-        // As the toolset sets them (a tile's animations loop), so the builder's test module and the published area agree.
+        // As the toolset sets them (a tile's animations loop), so the builder's test module and the published area agree. Baked
+        // ambience that loops is keyed on in `animloop01`, which only plays with these on.
         for k in ["Tile_AnimLoop1", "Tile_AnimLoop2", "Tile_AnimLoop3"] {
             t.set(k, Value::Byte(1));
         }
@@ -430,9 +647,22 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         settings::apply(&mut are.root, &mut git.root, &sett)?;
         m.set_gff(git_key, &git)?;
     }
+    // The game's own sky the area's light and fog picks (after the settings: the Sky & fog panel chooses the sky).
+    if let Some(row) = skies::area_sky_row() {
+        are.root.set("SkyBox", Value::Byte(row));
+    }
+    // A Landscaper sky: its row of the skyboxes.2da in ls_skies.hak, made now (after the settings: the area's sky wins).
+    let sky = match skies::area_sky() {
+        Some(id) => {
+            let row = skies::prepare(&id, &workspace::nwn_user_dir().context("no user dir")?.join("hak"))?;
+            are.root.set("SkyBox", Value::Byte(row));
+            true
+        }
+        None => false,
+    };
     m.set_gff(are_key, &are)?;
     // Object-mode placeables, to use and script.
-    let placeables = objects::instances(&game)?;
+    let placeables = objects::instances(game)?;
     if !placeables.is_empty() {
         let git_key = ResKey { resref: area, restype: ResType::GIT };
         let mut git = m.gff(&git_key).context("no GIT")??;
@@ -442,7 +672,7 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         m.set_gff(git_key, &git)?;
     }
     // The things the editor placed: creatures, doors, triggers, waypoints, sounds...
-    let things = things::instances(&game)?;
+    let things = things::instances(game)?;
     if !things.is_empty() {
         let git_key = ResKey { resref: area, restype: ResType::GIT };
         let mut git = m.gff(&git_key).context("no GIT")??;
@@ -454,7 +684,7 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         m.set_gff(git_key, &git)?;
     }
     // Entrances' doors, to link in the toolset.
-    let doors = entrance::doors(&game)?;
+    let doors = entrance::doors(game)?;
     if !doors.is_empty() {
         let git_key = ResKey { resref: area, restype: ResType::GIT };
         let mut git = m.gff(&git_key).context("no GIT")??;
@@ -464,14 +694,16 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         m.set_gff(git_key, &git)?;
     }
     let mut info = m.info()?;
-    // (An imported area's module haks after ours: its objects come from them.)
-    let mut list = vec![hak_name(), shared::HAK.to_string()];
-    list.extend(original.iter().flat_map(|o| o.haks.iter().cloned()));
+    // (An imported area's module haks after ours: its objects come from them. Then the editor's haks: the placeables placed
+    // and baked from them, their rows, models and textures, are there only with them.)
+    let list = module_haks(&our_haks(&hak_name(), sky), original.iter().flat_map(|o| o.haks.iter().cloned()), models::game_haks());
     let haks = mg_module::attach::hak_list(&info.root, &list);
     info.root.set("Mod_HakList", haks);
     if let Some(t) = original.as_ref().and_then(|o| o.tlk.as_ref()) {
         info.root.set("Mod_CustomTlk", Value::String(t.as_bytes().to_vec()));
     }
+    // (Else the editor's, with its haks: their placeables' names are rows of it.)
+    models::give_tlk(&mut info.root);
     m.set_info(&info)?;
     m.set_start(area, start_point(), std::f32::consts::FRAC_PI_2)?;
     // The minimaps drawn from above by nwn-bake, buildings and all, once the hak and the area are there (LS_MINIMAP=terrain: the
@@ -524,5 +756,24 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     let mod_path = out_dir.join(format!("{}.mod", hak_name()));
     std::fs::write(&mod_path, m.to_archive_bytes()?)?;
     println!("module: {} (area {area})", mod_path.display());
+    if let Some(p) = &painter {
+        let hak_bytes = std::fs::metadata(&hak_path).map_or(0, |m| m.len());
+        *GROUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(serde_json::json!({
+            "drawn": p.hm.ground().name(), "blended_tiles": blended, "baked_tiles": baked, "hak_bytes": hak_bytes,
+            "smaller_download": p.hm.smaller_download(),
+        }));
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// Ours first, then the imported area's module's, then the editor's; each hak once, where it first comes.
+    #[test]
+    fn an_exported_module_lists_ours_then_the_originals_then_the_editors_haks() {
+        let s = |v: &[&str]| v.iter().map(|h| (*h).to_string()).collect::<Vec<_>>();
+        let list = super::module_haks(&s(&["lsa_x", "ls_textures"]), s(&["Orig_Tiles", "plc"]), s(&["PLC", "cacti", "lsa_x"]));
+        assert_eq!(list, s(&["lsa_x", "ls_textures", "Orig_Tiles", "plc", "cacti"]));
+        assert_eq!(super::module_haks(&s(&["lsa_x", "ls_textures"]), Vec::new(), Vec::new()), s(&["lsa_x", "ls_textures"]));
+    }
 }
