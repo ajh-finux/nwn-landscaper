@@ -427,9 +427,12 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
             owned.push((ResRef::from_str(&name)?, t, data));
         }
         println!("edge scenery pictures: {} bytes (materials {} bytes)", halo_bytes[0], halo_bytes[1]);
-        let (mtrs, atlases) = o.materials();
+        let (mtrs, txis, atlases) = o.materials();
         for (name, mtr) in mtrs {
             owned.push((ResRef::from_str(&name)?, ResType::MTR, mtr.into_bytes()));
+        }
+        for (name, txi) in txis {
+            owned.push((ResRef::from_str(&name)?, ResType::TXI, txi));
         }
         for (name, dds) in atlases {
             owned.push((ResRef::from_str(&name)?, ResType::DDS, dds));
