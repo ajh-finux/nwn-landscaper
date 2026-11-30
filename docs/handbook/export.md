@@ -82,10 +82,10 @@ A baked tree is copied into every tile it stands over, each copy a few dozen KB 
 trees into its area file as static placeables instead: the game draws each from its own model, so it costs about 1.8 KB of
 module and nothing in the hak. A tree here is any object standing more than 4 m tall (the height at which a baked crown starts to
 fade); bushes, ferns, weeds and rocks stay baked and merged into the tiles. Each tree stands where it did, at its bearing and
-size, still casts its shadow onto the ground and onto the baked objects round it, and still blocks walking. On the vale showcase
-the hak goes from 81.9 to 57.7 MB, on the forest from 301.4 to 222.2 MB, on the grassland from 53.5 to 48.6 MB; the snowy pass's
-45 pines save 0.5 MB. Trees past the edge stay baked or cards, as a placeable can't stand outside the area, and an object you set
-as a placeable in Place is written as before.
+size, still casts its shadow onto the ground and onto the baked objects round it, and still blocks walking. With blended ground,
+the vale showcase's hak goes from 53.3 to 29.1 MB, the forest's from 267.6 to 188.4 MB, the grassland's from 27.5 to 22.6 MB;
+the snowy pass's 45 pines save 0.4 MB. Trees past the edge stay baked or cards, as a placeable can't stand outside the area,
+and an object you set as a placeable in Place is written as before.
 
 The game draws a placeable tree from its own model with the game's lighting, so its trunk can look a little lighter than a baked
 one, which the export shades as the ground under it. Each tree is a few draws of its own, where a baked tile draws all its trees
