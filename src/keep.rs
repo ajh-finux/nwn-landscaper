@@ -20,8 +20,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::heightmap::Heightmap;
 
-/// keep.json's format (2: objects counted in the editor's save steps). Another version is read as "no keep.json": every tile is rebuilt.
-pub const VERSION: u32 = 2;
+/// keep.json's format (2: objects counted in the editor's save steps; 3: the original border, each tile's edge keys and the
+/// tileset's edge table). Version 2 keeps tiles with the Landscaper's scenery past the edge; another is read as "no keep.json":
+/// every tile is rebuilt.
+pub const VERSION: u32 = 3;
+/// The oldest keep.json whose tiles an export keeps.
+const KEEPS_FROM: u32 = 2;
 /// Samples a tile side (0.625 m each).
 const PER: usize = 16;
 /// Metres around a tile in which a baked object or ambience placement counts as the tile's (one standing beside it may reach in).
@@ -51,6 +55,23 @@ pub struct Tile {
     pub are: [u8; 7],
     /// What the tile looked like at import ([`fingerprints`]).
     pub fingerprint: String,
+    /// Its `.set` corner terrains (TopLeft, TopRight, BottomLeft, BottomRight, `+` after a raised one) and crossers (Top, Right,
+    /// Bottom, Left), in its own frame: the keys the game picks the border past it by (version 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<([String; 4], [String; 4])>,
+    /// A boundary tile's outer side(s) at import ([`rims`]): rebuilt with them unchanged, it keeps the original border.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rim: String,
+}
+
+/// One row of a tileset's `<tileset>_edge.2da` (an empty corner or edge is `****` in the file).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EdgeRow {
+    pub corner1: String,
+    pub edge: String,
+    pub corner2: String,
+    pub height: i32,
+    pub model: String,
 }
 
 /// What an import recorded of its original tiles (`keep.json`).
@@ -72,6 +93,9 @@ pub struct Record {
     pub tiles: Vec<Option<Tile>>,
     /// Tiles whose model draws on another's square (a 2 x 2 group's one model): kept or rebuilt together.
     pub joins: Vec<(usize, usize)>,
+    /// The original tileset's edge table, from the module's haks or the game (version 3; None: it has none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_rows: Option<Vec<EdgeRow>>,
 }
 
 /// The tiles an export keeps.
@@ -88,6 +112,10 @@ pub struct Plan {
     pub grass: String,
     /// Why nothing could be kept, or why some tiles couldn't, in words for the builder.
     pub notes: Vec<String>,
+    /// The original tileset's edge table, when the import recorded it (version 3).
+    pub edge_rows: Option<Vec<EdgeRow>>,
+    /// Each boundary tile's outer side(s) now ([`rims`]).
+    pub rims: Vec<String>,
 }
 
 impl Plan {
@@ -229,7 +257,7 @@ pub fn plan_of(rec: &Record, now: &(String, Vec<String>)) -> Plan {
         grass: rec.grass.clone(),
         ..Plan::default()
     };
-    if rec.version != VERSION || rec.tiles.len() != now.1.len() {
+    if !(KEEPS_FROM..=VERSION).contains(&rec.version) || rec.tiles.len() != now.1.len() {
         plan.notes.push("every tile rebuilt: this import is from an older Landscaper (import the area again to keep its tiles)".into());
         return plan;
     }
@@ -257,6 +285,7 @@ pub fn plan_of(rec: &Record, now: &(String, Vec<String>)) -> Plan {
         }
     }
     plan.originals.clone_from(&rec.tiles);
+    plan.edge_rows.clone_from(&rec.edge_rows);
     plan.tiles = rec.tiles.iter().zip(&keep).map(|(t, k)| if *k { t.clone() } else { None }).collect();
     plan
 }
@@ -301,6 +330,7 @@ fn compute(hm: &Heightmap) -> Option<Plan> {
         });
     };
     let mut p = plan_of(&rec, &fingerprints(hm));
+    p.rims = rims(hm);
     // The plan reads a kept tile's walkmesh from the editor's game: one it can't find is rebuilt (its tileset's hak isn't among the
     // editor's haks), rather than planned around nothing.
     if let Ok(game) = crate::models::game() {
@@ -336,6 +366,99 @@ pub fn original(tx: usize, ty: usize) -> Option<Tile> {
     p.originals.get(ty * w + tx).cloned().flatten()
 }
 
+/// The original tile whose own border the game draws past boundary tile (tx, ty): with the original border chosen (the export
+/// settings' default for an import), no band built past the edge, an import that recorded its tileset's edge table, and the tile
+/// kept, or rebuilt with its outer sides as the import found them.
+pub fn border(tx: usize, ty: usize) -> Option<Tile> {
+    let hm = crate::heightmap::current()?;
+    let p = plan()?;
+    p.edge_rows.as_ref()?;
+    if !hm.export_settings().original_border || hm.halo.is_some() {
+        return None;
+    }
+    border_of(&p, hm.tiles, hm.tiles_y, tx, ty)
+}
+
+/// [`border`] in plan `p` of a `w` by `h` tile area.
+pub fn border_of(p: &Plan, w: usize, h: usize, tx: usize, ty: usize) -> Option<Tile> {
+    if !(tx == 0 || ty == 0 || tx + 1 == w || ty + 1 == h) {
+        return None;
+    }
+    let i = ty * w + tx;
+    let t = p.originals.get(i).cloned().flatten().filter(|t| t.keys.is_some())?;
+    let kept = p.tiles.get(i).is_some_and(Option::is_some);
+    (kept || (!t.rim.is_empty() && p.rims.get(i) == Some(&t.rim))).then_some(t)
+}
+
+/// Each tile's outer sides' digest (rows from the south; empty inside the area): the boundary's samples and the next ones in,
+/// their heights, paint and water. What the border past it is drawn to meet.
+pub fn rims(hm: &Heightmap) -> Vec<String> {
+    use sha1::Digest;
+    let (w, h) = (hm.tiles, hm.tiles_y);
+    let bits = |v: f32| if v.is_nan() { u32::MAX } else { v.to_bits() };
+    let paint = |m: u8| hm.palette.get(usize::from(m)).map_or("", String::as_str);
+    let mut out = Vec::with_capacity(w * h);
+    for ty in 0..h {
+        for tx in 0..w {
+            let sides = [ty + 1 == h, tx + 1 == w, ty == 0, tx == 0];
+            if !sides.contains(&true) {
+                out.push(String::new());
+                continue;
+            }
+            let mut d = sha1::Sha1::new();
+            let (i0, i1, j0, j1) = (tx * PER, (tx * PER + PER).min(hm.width - 1), ty * PER, (ty * PER + PER).min(hm.height - 1));
+            let mut cells = Vec::new();
+            for (s, on) in sides.iter().enumerate() {
+                if !on {
+                    continue;
+                }
+                for k in 0..=PER {
+                    for depth in 0..2 {
+                        cells.push(match s {
+                            0 => ((i0 + k).min(i1), j1 - depth),
+                            1 => (i1 - depth, (j0 + k).min(j1)),
+                            2 => ((i0 + k).min(i1), j0 + depth),
+                            _ => (i0 + depth, (j0 + k).min(j1)),
+                        });
+                    }
+                }
+            }
+            for (i, j) in cells {
+                let k = j * hm.width + i;
+                d.update(bits(hm.data[k]).to_le_bytes());
+                d.update(paint(hm.materials.get(k).copied().unwrap_or(0)).as_bytes());
+                let [second, weight] = hm.blend.get(k).copied().unwrap_or([0, 0]);
+                d.update(paint(second).as_bytes());
+                d.update([0, weight]);
+                d.update(bits(hm.water.get(k).copied().unwrap_or(f32::NAN)).to_le_bytes());
+            }
+            out.push(digest(d));
+        }
+    }
+    out
+}
+
+/// A `.set` tile's edge keys as the game stores them ([`Tile::keys`]): a corner with a height gets one `+` (tileset spec
+/// SET-FILE-021).
+pub fn set_keys(s: &mg_set::Tile) -> ([String; 4], [String; 4]) {
+    let corners = s.corners.clone().map(|(name, height)| if height != 0 { format!("{name}+") } else { name });
+    (corners, s.edges.clone())
+}
+
+/// The rows of an `_edge` 2da, in file order (`****` read as empty). A row without a model is kept: it leaves its cells empty.
+pub fn edge_rows_of(t: &mg_2da::TwoDa) -> Vec<EdgeRow> {
+    let text = |row: usize, col: &str| t.get(row, col).map(str::trim).filter(|v| *v != "****").unwrap_or("").to_string();
+    (0..t.len())
+        .map(|row| EdgeRow {
+            corner1: text(row, "Corner1"),
+            edge: text(row, "Edge"),
+            corner2: text(row, "Corner2"),
+            height: t.get_int(row, "Height").unwrap_or(0),
+            model: text(row, "Model"),
+        })
+        .collect()
+}
+
 /// The `[GRASS]` section of a tileset's grass.
 pub fn grass_section(g: &mg_set::Grass) -> String {
     if !g.enabled {
@@ -357,9 +480,10 @@ pub fn write(dir: &std::path::Path, header: &std::path::Path, mut rec: Record) -
     let (area, tiles) = fingerprints(&hm);
     rec.version = VERSION;
     rec.area = area;
-    for (t, f) in rec.tiles.iter_mut().zip(tiles) {
+    for ((t, f), r) in rec.tiles.iter_mut().zip(tiles).zip(rims(&hm)) {
         if let Some(t) = t {
             t.fingerprint = f;
+            t.rim = r;
         }
     }
     std::fs::write(dir.join("keep.json"), serde_json::to_vec(&rec)?)?;
@@ -473,6 +597,8 @@ mod tests {
             set_flags: [true; 7],
             are: [0; 7],
             fingerprint: f.into(),
+            keys: None,
+            rim: String::new(),
         })
     }
 
@@ -496,6 +622,49 @@ mod tests {
         let p = plan_of(&rec, &("b".into(), now(["0", "1", "2", "3"]).1));
         assert_eq!((p.count(), p.notes.len()), (0, 1));
         let p = plan_of(&Record { version: 0, ..rec.clone() }, &now(["0", "1", "2", "3"]));
+        assert_eq!((p.count(), p.notes.len()), (0, 1));
+    }
+
+    #[test]
+    fn the_original_border_shows_past_kept_edge_tiles_and_rebuilt_ones_whose_outer_side_is_unchanged() {
+        // A 3 by 3 area, rows from the south: the middle tile (4) is inside; tile 1 (south middle) is rebuilt.
+        let keyed = |f: &str, rim: &str| {
+            tile(f).map(|t| Tile { keys: Some((["a", "b", "c", "d"].map(String::from), Default::default())), rim: rim.into(), ..t })
+        };
+        let rec = Record {
+            version: VERSION,
+            area: "a".into(),
+            tiles: (0..9).map(|i| keyed(&i.to_string(), &format!("r{i}"))).collect(),
+            edge_rows: Some(vec![]),
+            ..Record::default()
+        };
+        let now: Vec<String> = (0..9).map(|i| if i == 1 { "x".into() } else { i.to_string() }).collect();
+        let mut p = plan_of(&rec, &("a".into(), now));
+        assert_eq!(p.edge_rows, Some(vec![]));
+        p.rims = (0..9).map(|i| format!("r{i}")).collect();
+        let shows = |p: &Plan| (0..9).map(|i| border_of(p, 3, 3, i % 3, i / 3).is_some()).collect::<Vec<_>>();
+        assert_eq!(shows(&p), [true, true, true, true, false, true, true, true, true], "the rebuilt tile's south side as it was");
+        p.rims[1] = "changed".into();
+        assert_eq!(shows(&p)[..3], [true, false, true], "its south side changed: the Landscaper's scenery past it");
+    }
+
+    #[test]
+    fn an_older_import_keeps_its_tiles_with_the_landscapers_border_or_none_at_all() {
+        // Version 2 (before the border was recorded): its tiles kept, none showing the original border.
+        let rec = Record { version: 2, area: "a".into(), tiles: vec![tile("0"); 9], ..Record::default() };
+        let now = ("a".to_string(), vec!["0".to_string(); 9]);
+        let mut p = plan_of(&rec, &now);
+        p.rims = vec!["r".into(); 9];
+        assert_eq!((p.count(), p.edge_rows.is_none()), (9, true));
+        assert!((0..9).all(|i| border_of(&p, 3, 3, i % 3, i / 3).is_none()));
+        // A version 2 file reads (it has neither field).
+        let old = r#"{"version":2,"tileset":"ttr01","transition":5,"envMap":"","grass":"","area":"a","tiles":[{"model":"m",
+            "orientation":0,"height":0,"pathNode":"A","pathOrientation":0,"visibility":["A",0],"minimap":"","setFlags":[false,false,
+            false,false,false,false,false],"are":[0,0,0,0,0,0,0],"fingerprint":"0"}],"joins":[]}"#;
+        let r: Record = serde_json::from_str(old).unwrap();
+        assert_eq!((r.tiles[0].as_ref().unwrap().keys.clone(), r.edge_rows), (None, None));
+        // Version 1: every tile rebuilt.
+        let p = plan_of(&Record { version: 1, ..rec }, &now);
         assert_eq!((p.count(), p.notes.len()), (0, 1));
     }
 

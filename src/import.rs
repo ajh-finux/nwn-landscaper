@@ -664,14 +664,20 @@ fn import_native(game: &GameData, are: &mg_gff::Struct) -> Result<Imported> {
         },
         notes,
         pick,
-        keep: keep_record(&model, tileset, &tileset_ref.to_string(), joins),
+        keep: keep_record(&model, tileset, &tileset_ref.to_string(), joins, edge_rows(game, &tileset_ref.to_string())),
     })
 }
 
 /// What an export needs to place the original tiles again ([`crate::keep`]): each tile's model, rotation, height, path node,
 /// minimap and lights. A tile with no model, or a path node the engine has no layout for, is rebuilt whatever happens.
 #[cfg(not(target_family = "wasm"))]
-fn keep_record(model: &mg_area::AreaModel, tileset: &mg_set::Tileset, name: &str, joins: Vec<(usize, usize)>) -> crate::keep::Record {
+fn keep_record(
+    model: &mg_area::AreaModel,
+    tileset: &mg_set::Tileset,
+    name: &str,
+    joins: Vec<(usize, usize)>,
+    edge_rows: Option<Vec<crate::keep::EdgeRow>>,
+) -> crate::keep::Record {
     let valid = |c: char| (c.is_ascii_uppercase() && c != 'P' && c != 'T') || ('a'..='x').contains(&c);
     let tiles = model
         .tiles
@@ -711,6 +717,8 @@ fn keep_record(model: &mg_area::AreaModel, tileset: &mg_set::Tileset, name: &str
                     u8::from(t.anim_loops[2]),
                 ],
                 fingerprint: String::new(),
+                keys: Some(crate::keep::set_keys(s)),
+                rim: String::new(),
             })
         })
         .collect();
@@ -723,7 +731,16 @@ fn keep_record(model: &mg_area::AreaModel, tileset: &mg_set::Tileset, name: &str
         area: String::new(),
         tiles,
         joins,
+        edge_rows,
     }
+}
+
+/// Tileset `name`'s `<name>_edge.2da` rows, from the haks the area comes with first, then the game (None: it has none).
+#[cfg(not(target_family = "wasm"))]
+fn edge_rows(game: &GameData, name: &str) -> Option<Vec<crate::keep::EdgeRow>> {
+    let data = game.resman.get_named(&format!("{name}_edge"), mg_core::ResType::TWODA).ok()?;
+    let t = mg_2da::TwoDa::parse(&data, game.codepage()).ok()?;
+    Some(crate::keep::edge_rows_of(&t))
 }
 
 /// The model faces each tile gets from the others' (`w` by `h` tiles): those whose middle is in its square, moved into its own.

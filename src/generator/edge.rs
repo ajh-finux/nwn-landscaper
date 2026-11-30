@@ -126,13 +126,49 @@ fn corner_name(k: usize) -> String {
     format!("{}_c{}", tileset_name(), ["sw", "nw", "se", "ne"][k])
 }
 
-/// `<tileset>_edge.2da`: a row for every boundary edge and corner.
+/// The area tile keying corner block `k` (south-west, north-west, south-east, north-east).
+fn corner_tile(k: usize) -> (usize, usize) {
+    let (lx, ly) = (tiles_x() - 1, tiles_y() - 1);
+    [(0, 0), (0, ly), (lx, 0), (lx, ly)][k]
+}
+
+/// The original tile whose border the game draws past boundary tile (tx, ty) rather than the Landscaper's scenery
+/// ([`crate::keep::border`]): a rebuilt one only at its original height, which the border's models stand on.
+pub fn border(tx: usize, ty: usize) -> Option<crate::keep::Tile> {
+    crate::keep::border(tx, ty).filter(|t| crate::keep::kept(tx, ty).is_some() || t.height == tile_level(tx, ty))
+}
+
+fn original(tx: usize, ty: usize) -> bool {
+    border(tx, ty).is_some()
+}
+
+/// How far a strip cell's wall reaches down beside the original border (m).
+const SKIRT: f32 = 8.0;
+
+/// Whether strip cell `k` of `side` shows the original border.
+fn border_beside(side: Side, k: usize) -> bool {
+    let (tx, ty) = side.tile(k);
+    original(tx, ty)
+}
+
+/// `<tileset>_edge.2da`: a row for every boundary edge and corner, then the original tileset's rows when tiles show its border.
 pub fn table() -> String {
+    let any = Side::ALL.iter().any(|&side| (0..side.cells()).any(|k| original(side.tile(k).0, side.tile(k).1)));
+    let rows = if any { crate::keep::plan().and_then(|p| p.edge_rows.clone()).unwrap_or_default() } else { Vec::new() };
+    table_with(&original, &rows)
+}
+
+/// [`table`], `original` saying which boundary tiles show the original border (they get no row of the Landscaper's) and `rows` the
+/// original edge table's.
+fn table_with(original: &dyn Fn(usize, usize) -> bool, rows: &[crate::keep::EdgeRow]) -> String {
     let mut s = String::from("2DA V2.0\n\n   Corner1  Edge  Corner2  Height  Model\n");
     let mut row = 0;
     for side in Side::ALL {
         for k in 0..side.cells() {
             let (tx, ty) = side.tile(k);
+            if original(tx, ty) {
+                continue;
+            }
             let (_, c) = tile_entries(tx, ty);
             // Corner 1 is the north end on west and east, the west end on south and north.
             let (c1, c2) = match side {
@@ -147,7 +183,17 @@ pub fn table() -> String {
     }
     // Corner blocks: one corner's terrain, in the slot the client fills.
     for (k, (c1, c2)) in [("****", CORNERS[0]), (CORNERS[1], "****"), (CORNERS[2], "****"), ("****", CORNERS[3])].into_iter().enumerate() {
+        let (tx, ty) = corner_tile(k);
+        if original(tx, ty) {
+            continue;
+        }
         let _ = writeln!(s, "{row} {c1} **** {c2} 0 {}", corner_name(k));
+        row += 1;
+    }
+    // The original's, after ours: none of its names is one of ours, so each cell matches the rows meant for it.
+    let cell = |v: &str| if v.is_empty() { "****".to_string() } else { v.to_string() };
+    for r in rows {
+        let _ = writeln!(s, "{row} {} {} {} {} {}", cell(&r.corner1), cell(&r.edge), cell(&r.corner2), r.height, cell(&r.model));
         row += 1;
     }
     s
@@ -268,6 +314,30 @@ fn strip_model(side: Side, k: usize, painter: Option<&Painter>, mtrs: &mut Vec<(
     if !chasm.is_empty() {
         trimesh(&mut s, &format!("{name}_ch"), &name, shared::BLACK, &g, &chasm, |v| [v[0], v[1]]);
     }
+    // Beside a cell showing the original border, which meets the original ground, a wall down from this cell's end (both faces), so
+    // no sky shows through where the boundary was raised or lowered.
+    for (end, ly) in [(0usize, -TILE / 2.0), (steps, TILE / 2.0)] {
+        let next = side.along(centre, [0.0, ly * 1.5, 0.0]);
+        let k2 = (next / TILE).floor();
+        if k2 < 0.0 || k2 as usize >= side.cells() || k2 as usize == k || !border_beside(side, k2 as usize) {
+            continue;
+        }
+        let z = g.verts[3 * end][2];
+        let wall = Grid {
+            verts: vec![[-TILE / 2.0, ly, z], [TILE / 2.0, ly, z], [TILE / 2.0, ly, z - SKIRT], [-TILE / 2.0, ly, z - SKIRT]],
+            tris: vec![[0, 1, 2], [0, 2, 3], [0, 2, 1], [0, 3, 2]],
+        };
+        let (bx, by) = side.boundary(side.along(centre, [0.0, ly, 0.0]));
+        let m = painter.map_or(0, |p| p.nearest(bx, by));
+        if painter.is_some_and(|p| p.imported(m)) {
+            let (ox, oy) = (tx as f32 * TILE, ty as f32 * TILE);
+            let at = super::painter::picture_uv([((bx - ox) / TILE).clamp(0.002, 0.998), ((by - oy) / TILE).clamp(0.002, 0.998)]);
+            trimesh(&mut s, &format!("{name}_sk{end}"), &name, &baked_name(tx, ty), &wall, &wall.tris, |_| at);
+        } else {
+            let uv = |v: [f32; 3]| [v[0] / 5.0, v[2] / 5.0];
+            trimesh(&mut s, &format!("{name}_sk{end}"), &name, &bitmap(painter, m), &wall, &wall.tris, uv);
+        }
+    }
     if !water.tris.is_empty() {
         let wuv = |v: [f32; 3]| [side.along(centre, v) / WATER_METRES, v[0] / 5.0];
         let (wtex, wprops) = super::water_mesh();
@@ -345,17 +415,60 @@ pub fn models(painter: Option<&Painter>, empty: bool) -> Vec<(String, String, Ve
         s
     };
     let mut out = Vec::new();
+    // (None beside a tile that shows the original border: the original tileset's models are drawn there.)
     for side in Side::ALL {
         for k in 0..side.cells() {
+            let (tx, ty) = side.tile(k);
+            if original(tx, ty) {
+                continue;
+            }
             let mut mtrs = Vec::new();
             let text = if empty { blank(&strip_name(side, k)) } else { strip_model(side, k, painter, &mut mtrs) };
             out.push((strip_name(side, k), text, mtrs));
         }
     }
     for k in 0..4 {
+        let (tx, ty) = corner_tile(k);
+        if original(tx, ty) {
+            continue;
+        }
         let mut mtrs = Vec::new();
         let text = if empty { blank(&corner_name(k)) } else { corner_model(k, painter, &mut mtrs) };
         out.push((corner_name(k), text, mtrs));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_original_edge_rows_come_after_ours_and_tiles_showing_the_original_border_get_none_of_ours() {
+        // (The built-in 4 x 4 test area.) The south-west corner tile shows the original border.
+        let sw = |tx: usize, ty: usize| (tx, ty) == (0, 0);
+        let rows = [
+            crate::keep::EdgeRow {
+                corner1: "Grass".into(),
+                edge: String::new(),
+                corner2: "Grass+".into(),
+                height: 0,
+                model: "ttr01_e01".into(),
+            },
+            crate::keep::EdgeRow { corner1: "Trees".into(), edge: "Road".into(), corner2: String::new(), height: 1, model: String::new() },
+        ];
+        let t = table_with(&sw, &rows);
+        let lines: Vec<&str> = t.lines().skip(3).collect();
+        // Ours: 4 cells a side and 4 corner blocks, less the south-west tile's west and south cells and its corner block.
+        assert_eq!(lines.len(), 16 + 4 - 3 + 2, "{t}");
+        assert!(!t.contains(&crosser(Side::West, 0)) && !t.contains(&crosser(Side::South, 0)) && !t.contains(&corner_name(0)), "{t}");
+        assert!(t.contains(&crosser(Side::West, 1)) && t.contains(&corner_name(1)), "{t}");
+        // Theirs last, numbered on, an empty cell as ****.
+        assert_eq!(lines[lines.len() - 2], "17 Grass **** Grass+ 0 ttr01_e01");
+        assert_eq!(lines[lines.len() - 1], "18 Trees Road **** 1 ****");
+        let parsed = mg_2da::TwoDa::parse(t.as_bytes(), mg_core::Codepage::default()).unwrap();
+        assert_eq!(crate::keep::edge_rows_of(&parsed)[17..], rows, "the rows read back as written");
+        // No tile showing it: ours alone, as before.
+        assert_eq!(table_with(&|_, _| false, &[]).lines().count(), 3 + 16 + 4);
+    }
 }

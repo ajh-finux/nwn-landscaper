@@ -281,7 +281,8 @@ pub(crate) fn request(text: &str) -> Result<Request> {
             None => (Band::fill(&area), true),
         }
     });
-    // An import's band nobody shaped, with nothing standing on it, stays out (`exportsettings.js` bandSent).
+    // An import's band nobody shaped, with nothing standing on it, stays out unless the edge scenery is rebuilt
+    // (`exportsettings.js` bandSent).
     let import = |id: &Value| id.as_str().is_some_and(|m| m.starts_with("@import:"));
     let objects = o["objects"].as_array().map_or(&[][..], Vec::as_slice);
     let imported = o["palette"].as_array().is_some_and(|p| p.iter().any(import)) || objects.iter().any(|x| import(&x["model"]));
@@ -290,7 +291,9 @@ pub(crate) fn request(text: &str) -> Result<Request> {
         let (ox, oy) = (x["x"].as_f64().unwrap_or(0.0), x["y"].as_f64().unwrap_or(0.0));
         ox < 0.0 || oy < 0.0 || ox > w || oy > h
     });
-    let band = band.and_then(|(b, filled)| (!imported || !filled || on_band).then_some(b));
+    // (Rebuilding the edge scenery of an import builds it on the band: its edge tiles are rebuilt to draw it.)
+    let rebuild_edge = matches!(o["export"]["edge"].as_str(), Some("build" | "built"));
+    let band = band.and_then(|(b, filled)| (!imported || !filled || on_band || rebuild_edge).then_some(b));
 
     let mut extra = RawMap::default();
     extra.insert("palette", palette);
@@ -944,6 +947,10 @@ mod tests {
         assert_eq!(import(json!({ "band": filled })).query, "name=t&tiles=3&tilesY=3&module=mod1", "still its fill");
         let tree = json!([{ "id": 1, "model": "m", "x": -3.0, "y": 2.0, "z": 0.0 }]);
         assert_eq!(import(json!({ "objects": tree })).query, "name=t&tiles=3&tilesY=3&halo=80&module=mod1");
+        // The edge scenery rebuilt: the band goes, untouched, for the tiles along the edge to draw it.
+        let rebuilt = import(json!({ "export": { "edge": "build" } }));
+        assert_eq!(rebuilt.query, "name=t&tiles=3&tilesY=3&halo=80&module=mod1");
+        assert_eq!(import(json!({ "export": { "edge": "original" } })).query, "name=t&tiles=3&tilesY=3&module=mod1");
         // Not an import: the band goes untouched, and the default strength.
         let r = request(&saved(json!({ "shadow": null })).to_string()).unwrap();
         assert_eq!(r.query, "name=t&tiles=3&tilesY=3&shadow=0.6&halo=80&module=mod1");
