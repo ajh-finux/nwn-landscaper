@@ -435,6 +435,41 @@ mod tests {
         assert_eq!(s.snapshot["groups"], groups);
     }
     #[test]
+    fn selection_pose_roundtrips_exactly_through_shared_relay() {
+        // The same JSON Value parser used by route() reads both commands and
+        // acknowledgements. Without float_roundtrip, the Z below becomes
+        // -0.474491834640503, one representable f64 away from the GFF value.
+        let pose = json!({
+            "x":281.36969929299653_f64,
+            "y":180.40512438118472_f64,
+            "z":-0.47449183464050293_f64,
+            "bearing":0.0_f64
+        });
+        let mut s = session();
+        let input = json!({
+            "op":"remove","area":"test","command":{"type":"remove","members":[
+                {"identity":"original:wall","expected":pose}
+            ]}
+        });
+        let wire: Value = serde_json::from_slice(&serde_json::to_vec(&input).unwrap()).unwrap();
+        enqueue(&mut s, "a", &wire).unwrap();
+        let expected = &s.queue.front().unwrap()["command"]["members"][0]["expected"];
+        for field in ["x", "y", "z", "bearing"] {
+            assert_eq!(expected[field].as_f64().unwrap().to_bits(), pose[field].as_f64().unwrap().to_bits(), "{field}");
+        }
+        let ack = json!({
+            "seq":1,"changed":true,"snapshot":{"name":"test","originals":{"moved":{"wall":pose}}},
+            "patch":{"originals":{"moved":{"wall":pose}}}
+        });
+        let wire: Value = serde_json::from_slice(&serde_json::to_vec(&ack).unwrap()).unwrap();
+        acknowledge(&mut s, &wire).unwrap();
+        for field in ["x", "y", "z", "bearing"] {
+            let bits = pose[field].as_f64().unwrap().to_bits();
+            assert_eq!(s.snapshot["originals"]["moved"]["wall"][field].as_f64().unwrap().to_bits(), bits, "{field}");
+            assert_eq!(s.events.back().unwrap()["patch"]["originals"]["moved"]["wall"][field].as_f64().unwrap().to_bits(), bits, "{field}");
+        }
+    }
+    #[test]
     fn ordering_and_duplicate_retry() {
         let mut s = session();
         let v = json!({"op":"one","command":{"type":"undo"}});
