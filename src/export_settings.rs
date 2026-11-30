@@ -7,10 +7,11 @@
 //! "export": { "ground": "blended", "download": "smaller", "edge": "none", "tiles": "rebuild", "picture": 1024, "trees": "placeables" }
 //! ```
 //! Each key is optional; a missing one is the default: ground blended, the usual download, the scenery past the edge built, an
-//! import's untouched tiles kept as the original tileset's own, each baked tile's ground picture 512 px a side, and trees baked. An area saved
-//! before the dialog keeps its ground and download in `atmosphere` (`"ground": "blended"`, `"download": "smaller"`), read when
-//! `export` doesn't say. A canvas's `export` applies to every piece (crate::cut). The debugging switches LS_BLEND_GROUND, LS_RDO,
-//! LS_NO_EDGE, LS_REBUILD_ALL, LS_BAKE and LS_TREE_PLACEABLES override the area's choices; the export's report says what each was.
+//! import's untouched tiles kept as the original tileset's own, each baked tile's ground picture 512 px a side, and trees baked.
+//! An area saved before the dialog keeps its ground and download in `atmosphere` (`"ground": "blended"`, `"download": "smaller"`),
+//! read when `export` doesn't say. A canvas's `export` applies to every piece (crate::cut). The debugging switches LS_BLEND_GROUND,
+//! LS_RDO, LS_NO_EDGE, LS_REBUILD_ALL, LS_BAKE and LS_TREE_PLACEABLES override the area's choices; the export's report says what
+//! each was.
 
 use serde_json::{Value as Json, json};
 
