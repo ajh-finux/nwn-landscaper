@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
+use mg_core::ResType;
 
 use super::cards::{self, Atlas, CARD_FROM};
 use super::{Grid, Painter, TILE, WATER_METRES, height, mdl, num, shadow_strength, tiles_x, tiles_y, tileset_name};
@@ -95,6 +96,28 @@ fn fade_mtr(bitmap: &str, fs: &str) -> String {
         num(w),
         num(h)
     )
+}
+
+/// What a halo tree's fade material draws for the name `name` its mesh gives: the picture, and the TXI to give the fade material.
+/// A mesh may name a material (an MTR, as the TAP trees' do) rather than a picture: then its `texture0`, and the TXI the game
+/// reads for that name (the TAP leaves' punchthrough), since `texture0 <an MTR's name>` finds no picture and draws white.
+fn tree_texture(game: &mg_rules::GameData, name: &str) -> (String, Option<Vec<u8>>) {
+    let txi = game.resman.get_named(name, ResType::TXI).ok().map(|d| d.to_vec());
+    let Ok(d) = game.resman.get_named(name, ResType::MTR) else { return (name.to_string(), txi) };
+    let texture0 = String::from_utf8_lossy(&d).lines().find_map(|l| {
+        let mut w = l.split_whitespace();
+        (w.next().is_some_and(|k| k.eq_ignore_ascii_case("texture0")))
+            .then(|| w.next().map(str::to_ascii_lowercase))
+            .flatten()
+            .filter(|t| t != "null")
+    });
+    match texture0 {
+        Some(t) => {
+            let txi = txi.or_else(|| game.resman.get_named(&t, ResType::TXI).ok().map(|d| d.to_vec()));
+            (t, txi)
+        }
+        None => (name.to_string(), txi),
+    }
 }
 
 impl Overhang {
@@ -218,8 +241,7 @@ impl Overhang {
     }
 
     /// Every halo tile, with its picture as a DDS and its material.
-    pub(super) fn textures(&self, painter: Option<&Painter>) -> Vec<Vec<(String, mg_core::ResType, Vec<u8>)>> {
-        use mg_core::ResType;
+    pub(super) fn textures(&self, painter: Option<&Painter>) -> Vec<Vec<(String, ResType, Vec<u8>)>> {
         let (nx, ny, k) = (tiles_x() as i64, tiles_y() as i64, self.k);
         let tiles: Vec<(i64, i64)> = (-k..ny + k)
             .flat_map(|j| (-k..nx + k).map(move |i| (i, j)))
@@ -289,9 +311,20 @@ impl Overhang {
         })
     }
 
-    /// The fade materials of the halo's tree textures and cards, and the card atlases: (resref, MTR) and (resref, DDS).
-    pub(super) fn materials(&self) -> (Vec<(String, String)>, Vec<(String, Vec<u8>)>) {
-        let mut mtrs: Vec<(String, String)> = self.materials.iter().map(|(t, m)| (m.clone(), fade_mtr(t, "ls_fd_fs"))).collect();
+    /// The fade materials of the halo's tree textures and cards, their TXIs, and the card atlases: (resref, MTR), (resref, TXI) and
+    /// (resref, DDS).
+    #[expect(clippy::type_complexity, reason = "three plain lists of named files")]
+    pub(super) fn materials(&self) -> (Vec<(String, String)>, Vec<(String, Vec<u8>)>, Vec<(String, Vec<u8>)>) {
+        let game = crate::models::game().ok();
+        let mut mtrs = Vec::new();
+        let mut txis = Vec::new();
+        for (t, m) in &self.materials {
+            let (bitmap, txi) = game.map_or_else(|| (t.clone(), None), |g| tree_texture(g, t));
+            mtrs.push((m.clone(), fade_mtr(&bitmap, "ls_fd_fs")));
+            if let Some(d) = txi {
+                txis.push((m.clone(), d));
+            }
+        }
         let mut atlases = Vec::new();
         for (model, (a, n)) in &self.atlases {
             let atlas = cards::atlas_name(model);
@@ -299,7 +332,7 @@ impl Overhang {
             mtrs.push((self.card_mtr(*n, true), fade_mtr(&atlas, "ls_fdt_fs")));
             atlases.push((atlas, cards::dds(&a.image)));
         }
-        (mtrs, atlases)
+        (mtrs, txis, atlases)
     }
 
     fn card_mtr(&self, n: usize, top: bool) -> String {
