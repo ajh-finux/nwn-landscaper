@@ -40,6 +40,10 @@
 //! `"haloCuts": [true, false, false, false]` (a canvas's pieces) says which sides (i below 0, past the area, j below 0, past
 //! it) are cuts, ground a player crosses onto: their edge scenery is drawn as sharp as the area.
 //!
+//! Bridges, optional: `"bridges": [{ "from": [16, 25], "to": [44, 25], "width": 4, "deck": 8 }]`, decks (area metres) a creature
+//! walks over while others walk under them, for NWNX WalkLayers (generator/stack.rs). `from` and `to` are the middles of its ends,
+//! on the ground it joins; `deck` its height, else each end's ground height (a deck sloping between them).
+//!
 //! Tag prefix, optional: `"tagPrefix": "rivl"`, what the tags the engine gives start with (entrance doors `<prefix>_ent<id>`,
 //! object-mode placeables `<prefix>_p<id>`) in place of the area's name: a canvas's pieces share the canvas's, so a re-cut that moves
 //! a door into another piece keeps its tag.
@@ -73,6 +77,66 @@ pub struct Entrance {
     pub rock: Option<String>,
     /// The tag of the door it leads to (another entrance's, in the same module); unset: linked in the toolset, if at all.
     pub link: Option<String>,
+}
+
+/// A bridge's deck (see the module comment): the middles of its ends, its width, and its height at each end (m).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bridge {
+    pub from: [f32; 2],
+    pub to: [f32; 2],
+    pub width: f32,
+    /// Its height at `from` and at `to`.
+    pub z: [f32; 2],
+}
+
+impl Bridge {
+    /// The deck's height at area point (x, y), if the deck is over it.
+    pub fn deck_at(&self, x: f32, y: f32) -> Option<f32> {
+        let (dx, dy) = (self.to[0] - self.from[0], self.to[1] - self.from[1]);
+        let len = (dx * dx + dy * dy).sqrt();
+        let (px, py) = (x - self.from[0], y - self.from[1]);
+        let along = (px * dx + py * dy) / len;
+        let across = (px * dy - py * dx) / len;
+        ((0.0..=len).contains(&along) && across.abs() <= self.width / 2.0).then(|| self.z[0] + (self.z[1] - self.z[0]) * along / len)
+    }
+
+    /// The deck's outline, anticlockwise: (x, y) and its height.
+    pub fn outline(&self) -> [[f32; 3]; 4] {
+        let (dx, dy) = (self.to[0] - self.from[0], self.to[1] - self.from[1]);
+        let len = (dx * dx + dy * dy).sqrt();
+        let (nx, ny) = (-dy / len * self.width / 2.0, dx / len * self.width / 2.0);
+        let [a, b] = self.z;
+        [
+            [self.from[0] - nx, self.from[1] - ny, a],
+            [self.to[0] - nx, self.to[1] - ny, b],
+            [self.to[0] + nx, self.to[1] + ny, b],
+            [self.from[0] + nx, self.from[1] + ny, a],
+        ]
+    }
+}
+
+/// The area's bridges in `j` (see the module comment), their heights from `at` (the ground) where not given.
+fn bridges_of(j: &serde_json::Value, at: impl Fn(f32, f32) -> f32) -> Result<Vec<Bridge>> {
+    let Some(list) = j.as_array() else { return Ok(Vec::new()) };
+    list.iter()
+        .enumerate()
+        .map(|(k, b)| {
+            let pt = |key: &str| -> Option<[f32; 2]> {
+                let a = b[key].as_array().filter(|a| a.len() == 2)?;
+                Some([a[0].as_f64()? as f32, a[1].as_f64()? as f32])
+            };
+            let (from, to) = (pt("from"), pt("to"));
+            let (Some(from), Some(to)) = (from, to) else { bail!("bridge {k}: from and to are [x, y]") };
+            let width = b["width"].as_f64().unwrap_or(4.0) as f32;
+            let len = ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt();
+            anyhow::ensure!(len >= 1.0 && (1.5..=10.0).contains(&width), "bridge {k}: at least 1 m long and 1.5 to 10 m wide");
+            let z = match b["deck"].as_f64() {
+                Some(z) => [z as f32; 2],
+                None => [at(from[0], from[1]), at(to[0], to[1])],
+            };
+            Ok(Bridge { from, to, width, z })
+        })
+        .collect()
 }
 
 /// The most an entrance's id may be (its door's tag, `<area>_ent<id>`, stays within the game's 32 characters).
@@ -191,6 +255,8 @@ pub struct Heightmap {
     pub entrances: Vec<Entrance>,
     /// Placeables baked in, from the editor.
     pub objects: Vec<Object>,
+    /// Bridges over lower ground (see the module comment).
+    pub bridges: Vec<Bridge>,
     /// Particle placements baked into the tiles (see `ambience`).
     pub ambience: Vec<crate::ambience::Placement>,
     /// A cave or an interior: no sky; rock tops at `roof` and above are void (drawn black).
@@ -448,7 +514,7 @@ pub(crate) fn read(json_path: &Path) -> Result<Arc<Heightmap>> {
     );
     // (a bad water look stops the check and the export here, naming it)
     crate::atmosphere::water_look(j.get("atmosphere").filter(|a| a.is_object()))?;
-    let hm = Arc::new(Heightmap {
+    let mut hm = Heightmap {
         name,
         tiles,
         tiles_y,
@@ -502,7 +568,10 @@ pub(crate) fn read(json_path: &Path) -> Result<Arc<Heightmap>> {
         tag_prefix,
         serial: SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         normals: Default::default(),
-    });
+        bridges: Vec::new(),
+    };
+    hm.bridges = bridges_of(&j["bridges"], |x, y| hm.at(x, y))?;
+    let hm = Arc::new(hm);
     in_range(&hm)?;
     Ok(hm)
 }
@@ -1346,6 +1415,7 @@ mod tests {
             halo: None,
             tag_prefix: String::new(),
             normals: Default::default(),
+            bridges: Vec::new(),
         };
         assert_eq!(hm.at(10.0, 0.0), 1.0);
         assert_eq!(hm.at(5.0, 0.0), 0.5);
@@ -1443,6 +1513,7 @@ mod tests {
             halo: None,
             tag_prefix: String::new(),
             normals: Default::default(),
+            bridges: Vec::new(),
         }
     }
 

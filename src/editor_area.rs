@@ -322,6 +322,12 @@ pub(crate) fn request(text: &str) -> Result<Request> {
         })
         .collect();
     extra.insert("ambience", if ambience.is_empty() { raw("null") } else { raw_of(&ambience) });
+    // Bridges (WalkLayers), as saved: no editor tool makes them yet.
+    if o["bridges"].is_array()
+        && let Some(b) = r.get("bridges")
+    {
+        extra.insert("bridges", b.clone());
+    }
     // The export settings as saved; none when never chosen (crate::export_settings reads an older area's from its atmosphere).
     if o["export"].is_object()
         && let Some(e) = r.get("export")

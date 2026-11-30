@@ -222,8 +222,13 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     // Each tile's files are its own, so every tile is made side by side and the hak is put together in tile order after (the result
     // is the same as one after another).
     let tiles: Vec<(usize, usize)> = (0..tiles_y()).flat_map(|ty| (0..tiles_x()).map(move |tx| (tx, ty))).collect();
-    // (The plan first: worked out once, for every tile.)
+    // (The plan first: worked out once, for every tile; and the bridges' stacked tiles.)
     super::area_plan();
+    let layers = super::stack::layers();
+    if let Some(l) = &layers {
+        println!("{}", super::stack::describe(l));
+    }
+    let stacked = |tx: usize, ty: usize| layers.as_ref().and_then(|l| l.tiles.iter().position(|&i| i == ty * tiles_x() + tx));
     // The particle placements, by tile.
     let ambience = super::ambience_plan();
     let pack = crate::ambience::installed().ok();
@@ -291,9 +296,14 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         let raw = walkmesh(tx, ty);
         // The game's surfaces from here on (the plan knows walkable or not).
         // LS_NO_SURFACES: grass and non-walkable only (experiments).
-        let w = if no_surfaces { raw } else { surfaced(&raw, tx, ty, painter.as_ref()) };
+        let w = if no_surfaces { raw } else { super::stack::wooden(surfaced(&raw, tx, ty, painter.as_ref()), tx, ty) };
         // Fewer faces where it is plain, the same ground and surfaces (LS_FULL_WALKMESH: the plan's, to compare).
         let w = if full_walkmesh { w } else { w.simplified() };
+        // A stacked tile: its deck layer's faces on the deck too, as clients click on it.
+        let w = match (stacked(tx, ty), &layers) {
+            (Some(k), Some(l)) => super::stack::placed(&w, &deck_layer(&l.deck[k].0, tx, ty, painter.as_ref()), tx, ty),
+            _ => w,
+        };
         let faces = w.faces.len();
         phase(0);
         let mut mtrs = Vec::new();
@@ -492,7 +502,36 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         }
     }
     let nodes = choose_path_nodes();
-    let set = set_file(&nodes);
+    // The stacked tiles' layer tiles: each a walkmesh of one layer, never placed (stack.rs).
+    let mut variants = Vec::new();
+    if let Some(l) = &layers {
+        for (k, &i) in l.tiles.iter().enumerate() {
+            let (tx, ty) = (i % tiles_x(), i / tiles_x());
+            let floor = super::stack::wooden(surfaced(&walkmesh(tx, ty), tx, ty, painter.as_ref()), tx, ty);
+            let floor = if full_walkmesh { floor } else { floor.simplified() };
+            let deck = deck_layer(&l.deck[k].0, tx, ty, painter.as_ref());
+            for (w, node, is_deck) in [(floor, nodes[i], false), (deck, l.deck[k].1, true)] {
+                let name = super::stack::variant_name(tx, ty, is_deck);
+                let text = super::stack::variant_model(&name, &w);
+                let compiled =
+                    mg_mdl::compile::compile(text.as_bytes(), &Default::default()).with_context(|| format!("compiling {name}"))?;
+                if dump {
+                    std::fs::write(out_dir.join(format!("{name}.mdl.txt")), &text)?;
+                }
+                owned.push((ResRef::from_str(&name)?, ResType::MDL, compiled.binary));
+                owned.push((ResRef::from_str(&name)?, ResType::WOK, crlf(&tile_wok(&name, &w))));
+                variants.push((i, name, node));
+            }
+        }
+    }
+    // A stacked tile's placed path node joins both layers' exits, as clients plan clicks on it (stack.rs).
+    let mut placed_nodes = nodes.clone();
+    if let Some(l) = &layers {
+        for (&i, &n) in l.tiles.iter().zip(&l.placed) {
+            placed_nodes[i] = n;
+        }
+    }
+    let set = set_file(&placed_nodes, &variants);
     owned.push((ResRef::from_str(&tileset_name())?, ResType::SET, crlf(&set)));
     let hak_path = workspace::nwn_user_dir().context("no user dir")?.join("hak").join(format!("{}.hak", hak_name()));
     let write_hak = |owned: &[(ResRef, ResType, Vec<u8>)]| -> Result<()> {
@@ -580,6 +619,13 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     }
     let area = add_area_of(&mut m, game, &spec, &tileset, &mut rng)?;
     let are_key = ResKey { resref: area, restype: ResType::ARE };
+    // WalkLayers' configuration, named after the area (stack.rs), in the hak and beside the export.
+    if let Some(l) = &layers {
+        let config = serde_json::to_string(&super::stack::config(l))?;
+        std::fs::write(out_dir.join(format!("{area}.jui")), &config)?;
+        owned.push((area, super::stack::CONFIG_TYPE, config.into_bytes()));
+        write_hak(&owned)?;
+    }
     let mut are = m.gff(&are_key).context("no area")??;
     // The Light brush's colours (none: black, as before).
     let lights = heightmap::current().map_or_default(|h| h.lights.clone());
@@ -776,6 +822,13 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         }));
     }
     Ok(())
+}
+
+/// Stacked tile (tx, ty)'s deck layer walkmesh `w` as its files carry it: with the game's surfaces, the deck wood, and simplified
+/// (LS_FULL_WALKMESH: not).
+fn deck_layer(w: &super::Walk, tx: usize, ty: usize, painter: Option<&Painter>) -> super::Walk {
+    let w = super::stack::wooden(surfaced(w, tx, ty, painter), tx, ty);
+    if std::env::var_os("LS_FULL_WALKMESH").is_some() { w } else { w.simplified() }
 }
 
 #[cfg(test)]

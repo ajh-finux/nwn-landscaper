@@ -382,6 +382,8 @@ pub(super) fn tile_model(
     if let Some(o) = overhang {
         s.push_str(&o.nodes(name, tx, ty, &g, origin));
     }
+    // A bridge's deck over it (stack.rs).
+    s.push_str(&super::stack::deck_nodes(name, tx, ty, origin));
     let _ = writeln!(
         s,
         "node aabb {name}_wg\n  parent {name}\n  ambient 0.2 0.2 0.2\n  diffuse 0.8 0.8 0.8\n  specular 0 0 0\n  shininess 1\n  render 0"
@@ -640,7 +642,8 @@ fn grass_section(g: Option<&Grass>) -> String {
 }
 
 /// The generated tileset's `.set`, each tile with its path node letter and orientation (`nodes`, in tile order).
-pub(super) fn set_file(nodes: &[(char, u8)]) -> String {
+/// `layers`: the stacked tiles' layer tiles (stack.rs), each its area tile, model and path node, listed after the area's own.
+pub(super) fn set_file(nodes: &[(char, u8)], layers: &[(usize, String, (char, u8))]) -> String {
     // An import keeping original tiles: their tileset's height step, reflections and grass (unless the area sets its own grass).
     let keep = crate::keep::plan().filter(|p| p.count() > 0);
     let own_grass = heightmap::current().and_then(|h| h.atmosphere.as_ref().map(|a| a.get("grass").is_some_and(|g| !g.is_null())));
@@ -693,29 +696,34 @@ pub(super) fn set_file(nodes: &[(char, u8)]) -> String {
     for (k, c) in crossers.iter().enumerate() {
         let _ = write!(s, "[CROSSER{k}]\nName={c}\nStrRef=-1\n\n");
     }
-    let _ = write!(s, "[PRIMARY RULES]\nCount=0\n\n[SECONDARY RULES]\nCount=0\n\n[TILES]\nCount={}\n\n", tiles_x() * tiles_y());
-    for ty in 0..tiles_y() {
-        for tx in 0..tiles_x() {
-            let i = ty * tiles_x() + tx;
-            let ([tl, tr, bl, br], [top, right, bottom, left]) = &keys[i];
-            if let Some(t) = keep.as_ref().and_then(|k| k.tiles.get(i)).and_then(Option::as_ref) {
-                s.push_str(&kept_entry(i, t, [tl, tr, bl, br], [top, right, bottom, left]));
-                continue;
-            }
-            let _ = write!(
-                s,
-                "[TILE{i}]\nModel={}\nWalkMesh=msb01\nTopLeft={tl}\nTopLeftHeight=0\nTopRight={tr}\nTopRightHeight=0\n\
-                 BottomLeft={bl}\nBottomLeftHeight=0\nBottomRight={br}\nBottomRightHeight=0\n\
-                 Top={top}\nRight={right}\nBottom={bottom}\nLeft={left}\n\
-                 MainLight1=1\nMainLight2=1\nSourceLight1=0\nSourceLight2=0\nAnimLoop1=0\nAnimLoop2=0\nAnimLoop3=0\n\
-                 Doors=0\nSounds=0\nPathNode={}\nOrientation={}\nVisibilityNode=A\nVisibilityOrientation=0\nImageMap2D={}\n\n",
-                if std::env::var_os("LS_REUSE").is_some() { "ttr01_o01_01".to_string() } else { tile_name(tx, ty) },
-                // .set orientations are degrees.
-                nodes[i].0,
-                u32::from(nodes[i].1) * 90,
-                if std::env::var_os("LS_REUSE").is_some() { "mitr01_A01".to_string() } else { minimap_name(tx, ty) }
-            );
+    let n = tiles_x() * tiles_y();
+    let _ = write!(s, "[PRIMARY RULES]\nCount=0\n\n[SECONDARY RULES]\nCount=0\n\n[TILES]\nCount={}\n\n", n + layers.len());
+    let ids = (0..n).map(|i| (i, i, None)).chain(layers.iter().enumerate().map(|(k, (i, model, node))| (n + k, *i, Some((model, *node)))));
+    for (id, i, layer) in ids {
+        let (tx, ty) = (i % tiles_x(), i / tiles_x());
+        let ([tl, tr, bl, br], [top, right, bottom, left]) = &keys[i];
+        if let Some(t) = keep.as_ref().and_then(|k| k.tiles.get(i)).and_then(Option::as_ref) {
+            s.push_str(&kept_entry(i, t, [tl, tr, bl, br], [top, right, bottom, left]));
+            continue;
         }
+        let (model, node) = match layer {
+            Some((model, node)) => (model.clone(), node),
+            None if std::env::var_os("LS_REUSE").is_some() => ("ttr01_o01_01".to_string(), nodes[i]),
+            None => (tile_name(tx, ty), nodes[i]),
+        };
+        let _ = write!(
+            s,
+            "[TILE{id}]\nModel={}\nWalkMesh=msb01\nTopLeft={tl}\nTopLeftHeight=0\nTopRight={tr}\nTopRightHeight=0\n\
+             BottomLeft={bl}\nBottomLeftHeight=0\nBottomRight={br}\nBottomRightHeight=0\n\
+             Top={top}\nRight={right}\nBottom={bottom}\nLeft={left}\n\
+             MainLight1=1\nMainLight2=1\nSourceLight1=0\nSourceLight2=0\nAnimLoop1=0\nAnimLoop2=0\nAnimLoop3=0\n\
+             Doors=0\nSounds=0\nPathNode={}\nOrientation={}\nVisibilityNode=A\nVisibilityOrientation=0\nImageMap2D={}\n\n",
+            model,
+            // .set orientations are degrees.
+            node.0,
+            u32::from(node.1) * 90,
+            if std::env::var_os("LS_REUSE").is_some() { "mitr01_A01".to_string() } else { minimap_name(tx, ty) }
+        );
     }
     s.push_str("[GROUPS]\nCount=0\n");
     s

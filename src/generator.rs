@@ -28,6 +28,7 @@ mod progress;
 mod simplify;
 mod soft;
 mod split;
+mod stack;
 mod terrain;
 mod tile;
 
