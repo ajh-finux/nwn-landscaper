@@ -6,6 +6,45 @@ All notable changes to the Landscaper engine; the editor's are in
 and the editor, or the files it writes. [nwn-bake](https://github.com/plenarius/nwn-bake) has its own changelog. Changes not
 released yet wait in `changelog.d/`, a file each, until the release puts them in its section.
 
+## 0.8.5
+
+- **Blended ground is the default.** Where textures meet, the game now mixes the library textures as it draws, unless the
+  area chooses Baked in its Export settings: the grassland showcase's hak is about half the size (53 to 27 MB) and its export
+  about five times faster, for about a tenth to a third fewer frames where textures meet on older graphics cards
+  ([Ground where textures meet](docs/handbook/export.md#ground-where-textures-meet)). An area that never chose, such as one
+  saved before 0.8.4's Export dialog, now exports blended.
+- **Trees past the edge drew white when their mesh names a material.** The edge scenery's fade material took the name a tree's
+  mesh gives as its picture; for trees whose mesh names an MTR (the TAP trees) the game found no picture and drew them untextured,
+  leaves as solid cards. It now draws that MTR's `texture0`, and gives the fade material the TXI the game reads for the original
+  name, so leaves set to punchthrough are cut out.
+- **Smaller score maps.** Blended ground's score map is a 24-bit TGA when it holds three paints or fewer, as the shader reads
+  no channel past the tile's paints: the same texels, a quarter fewer bytes. The showcase grassland's hak is 0.8 MB smaller
+  (28.9 to 28.1 MB), the dunes' 1.3 MB. `LS_SCORE_TGA32` writes 32-bit maps as before.
+- **Smaller tiles.** A tile's walkmesh now thins its border too and may stray 2 cm from the plan instead of 1 cm, and its ground
+  2 cm and 3 degrees from the grid instead of 1 cm and 1 degree, except within 2 m of water and 0.5 m of its level, where the
+  shoreline is drawn. The showcases' haks are 13 to 27% smaller (the grassland's 26.8 to 22.3 MB, the dunes' 26.6 to 19.5 MB);
+  nothing changes in game stills, and on the route tests no terrain had more stuck routes than before. `LS_FINE_MESHES` exports
+  as before, byte for byte.
+- **Trees as placeables are shaded as baked trees**: a tree under other crowns or in a cliff's shadow comes out as dark as it
+  would baked, not lit by the game alone. Each tree's placeable carries its shade (at its foot and its top) as a material
+  parameter in the area file, read by a small material named after each tree texture; no model is copied. The trees are no
+  longer static, so the game can read it, and are seen across the whole area. It costs about 0.6 KB of module a tree and 4 KB of
+  hak ([Trees as placeables](docs/handbook/export.md#trees-as-placeables)). `LS_UNSHADED_TREES` writes them as before
+  ([Debugging switches](docs/DEBUGGING.md)).
+- **Trees as placeables**, an export setting (`"export": { "trees": "placeables" }`, off by default): the area's trees, any
+  object over 4 m tall, are written as static placeables the game draws from its own model, instead of being copied into every
+  tile they stand over. They keep their place, bearing and size, their baked shadows on the ground and on baked objects, and
+  their walking footprint; bushes, ferns, rocks and the trees past the edge stay baked. With blended ground, the vale showcase's hak
+  goes from 53.3 to 29.1 MB, the forest's from 267.6 to 188.4 MB ([Trees as placeables](docs/handbook/export.md#trees-as-placeables)).
+  `LS_TREE_PLACEABLES=1` or `0` overrides the area's choice ([Debugging switches](docs/DEBUGGING.md)).
+- **Bridges for NWNX WalkLayers.** An area file's `bridges` (`from`, `to`, `width`, optional `deck` height) become stacked
+  tiles: creatures walk over the deck while others walk under it, on a server with the WalkLayers plugin. Only tiles where the
+  deck is over walkable ground below are stacked; where it rests on the rims it is part of the plain tile's walkmesh. The
+  export adds a floor and a deck tile for each stacked tile to the tileset, each with its own walkmesh and path node, and
+  `<area>.jui`, the plugin's setup file, to the hak. No editor tool makes bridges yet. The placed tile,
+  which players' clicks are checked on, follows the plugin's rules for clicks onto a deck: its path node joins both layers'
+  exits, the deck's faces come first and meet the ground on shared vertices, and nothing non-walkable stands in the way on it.
+
 ## 0.8.4
 
 - **The handbook no longer says a canvas's Export and Publish aren't in the editor yet**: they are, since 0.8.0
