@@ -73,13 +73,13 @@ fn ask(s: &Server, method: &str, target: &str, body: &[u8]) -> (u16, serde_json:
     (status, serde_json::from_str(json).unwrap_or_else(|_| json.into()))
 }
 
-/// Area `name`, `tiles` a side, rolling, painted in stripes of two textures (so every tile has a ground of its own to bake), as
-/// the editor sends it: its query string and body.
+/// Area `name`, `tiles` a side, rolling, painted in stripes of two textures and its ground baked (so every tile has a ground of
+/// its own to bake), as the editor sends it: its query string and body.
 fn area(name: &str, tiles: usize) -> (String, Vec<u8>) {
     let n = tiles * 16 + 1;
     let mut body: Vec<u8> = (0..n * n).flat_map(|k| (((k % n) as f32 * 0.21).sin() * 2.0 + 4.0).to_le_bytes()).collect();
     body.extend((0..n * n).map(|k| u8::from((k % n) / 5 % 2 == 1)));
-    body.extend(serde_json::json!({ "palette": ["grassMedium", "dirt"] }).to_string().into_bytes());
+    body.extend(serde_json::json!({ "palette": ["grassMedium", "dirt"], "export": { "ground": "baked" } }).to_string().into_bytes());
     (format!("/api/export/job?name={name}&tiles={tiles}"), body)
 }
 

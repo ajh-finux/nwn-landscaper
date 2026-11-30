@@ -1,10 +1,10 @@
 # Blended ground: the ground drawn in the shader
 
-Status: an area's choice since 2026-11-29, off by default: **Ground where textures meet** in the editor's **Export settings**
-dialog, `"ground": "blended"` in the area's `export` (export_settings.rs; an area set before keeps it in `atmosphere`); the
-handbook's [Ground where textures meet](handbook/export.md#ground-where-textures-meet) is the builder's side. `LS_BLEND_GROUND=1`
-or `=0` overrides every area's choice, for testing. Written 2026-11-28 for the prototype (branch `proto/blend-ground`); the
-measurements and stills below are the prototype's unless they say otherwise.
+Status: an area's choice since 2026-11-29, and the default since 2026-11-30: **Ground where textures meet** in the editor's
+**Export settings** dialog, `"ground": "baked"` or `"blended"` in the area's `export` (export_settings.rs; an area set before
+keeps it in `atmosphere`); the handbook's [Ground where textures meet](handbook/export.md#ground-where-textures-meet) is the
+builder's side. `LS_BLEND_GROUND=1` or `=0` overrides every area's choice, for testing. Written 2026-11-28 for the prototype
+(branch `proto/blend-ground`); the measurements and stills below are the prototype's unless they say otherwise.
 
 A tile painted with more than one texture gets its own 512 px picture (171 KB in the hak), and so does each halo square of the edge
 scenery's first ring. This prototype draws those tiles in the game's shader instead, from the shared library textures and a small
