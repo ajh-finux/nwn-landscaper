@@ -27,6 +27,8 @@ but Place, Scatter and Things still show it, and the area and its export keep it
 - **Bake into terrain:** scenery, part of the tiles, with baked shadows.
 - **Placeable:** a real placeable from the model, to use, open or script in the toolset.
 
+- **Walkable top** (baked only): creatures walk on the model's top instead of round it. See [Walkable tops](#walkable-tops).
+
 Click a placed model to select it, then:
 
 | Key | Does |
@@ -40,6 +42,21 @@ Click a placed model to select it, then:
 
 After `G`, `R` or `S`, move the mouse and click, or type a number for an exact value. Ctrl snaps. You can also drag the handles
 on the model: the arrows move it, the ring turns it, the corner box sizes it.
+
+## Walkable tops
+
+A real placeable in NWN can only stand in the way: nothing walks on it. Tick **Walkable top** before placing a model (or
+with it selected) and its top goes into the ground the game walks on: stairs, ramps, bridges, platforms and flat rocks become
+places to stand. Pick what it sounds like underfoot from the list under it (stone, wood, dirt and so on).
+
+- **One surface a point.** Where the top covers the ground, the top is walked, never the ground under it: you can't walk
+  under a bridge you made walkable. A bridge over water or a chasm carries you across.
+- **It must join the ground to be reached.** Stairs and ramps climb from the ground. A top that rises more than a step from the
+  ground beside it (a rock with a 1 m lip, a block) is ground of its own that nothing reaches.
+- **Make walkways wide.** A railing or an edge takes about half a metre of the top, and the game's pathfinding needs room:
+  keep bridges, stairs and ramps at least 4 m across. The route check (**Check paths**) says when one is too narrow or too
+  winding.
+- Only the model's art counts, not its walkmesh, so a top that looks walkable is walked as it looks.
 
 ## Your module's haks
 
