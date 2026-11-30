@@ -312,10 +312,13 @@ pub fn tag(id: u32) -> String {
     format!("{}_p{id}", crate::generator::tag_prefix())
 }
 
+/// Placed trees' shade (generator/object_shade.rs), by their index in the scene: the `Material` struct each placeable carries.
+pub type TreeShades = std::collections::BTreeMap<usize, mg_gff::Struct>;
+
 /// The object-mode placeables, as the toolset places a blueprint: the blueprint with their appearance, not static, at their place and
 /// bearing, tagged by `tag`, scaled by a visual transform as Aurora writes one. Then the trees Trees as placeables takes out of the
-/// tiles ([`Placed::placeable`]), the same way but static.
-pub fn instances(game: &mg_rules::GameData) -> Result<Vec<mg_gff::Struct>> {
+/// tiles ([`Placed::placeable`]), the same way but static, unless `shades` shades them.
+pub fn instances(game: &mg_rules::GameData, shades: Option<&TreeShades>) -> Result<Vec<mg_gff::Struct>> {
     use anyhow::Context;
     use mg_gff::Value;
     let Some(hm) = crate::heightmap::current() else { return Ok(Vec::new()) };
@@ -323,6 +326,8 @@ pub fn instances(game: &mg_rules::GameData) -> Result<Vec<mg_gff::Struct>> {
     let scene = scene();
     // (The scene's objects are the heightmap's, by index.)
     let tree = |i: usize| scene.as_ref().is_some_and(|s| s.objects.get(i).is_some_and(|p| p.baked && p.placeable));
+    // (Across the whole area: its diagonal.)
+    let reach = (hm.width as f32).hypot(hm.height as f32) * hm.spacing + 10.0;
     let mut out = Vec::new();
     for (i, o) in hm.objects.iter().enumerate().filter(|&(i, o)| !o.baked || tree(i)) {
         let (Some(row), Some(id)) = (o.appearance, o.id) else { continue };
@@ -332,8 +337,16 @@ pub fn instances(game: &mg_rules::GameData) -> Result<Vec<mg_gff::Struct>> {
             .with_context(|| format!("placing {resref}"))?;
         s.set("Tag", Value::String(tag(id).into_bytes()));
         // A tree static: the game draws it as far as the tiles and hides it between the camera and the player as it does a baked
-        // crown; not static, the server sends it only within 45 m, so it pops in.
-        s.set("Static", Value::Byte(u8::from(tree(i))));
+        // crown; not static, the server sends it only within 45 m, so it pops in. A shaded tree is not static (the game reads a
+        // placeable's material parameters only for one the server sends), seen across the area instead.
+        let shade = shades.and_then(|m| m.get(&i));
+        s.set("Static", Value::Byte(u8::from(tree(i) && shade.is_none())));
+        if let Some(material) = shade {
+            let mut misc = mg_gff::Struct::new(0);
+            misc.set("VisibleDistance", Value::Float(reach));
+            s.set("MiscVisuals", Value::Struct(misc));
+            s.set("Material", Value::Struct(material.clone()));
+        }
         if (o.scale - 1.0).abs() > 1e-3 {
             let axis = |v: f32| {
                 let mut a = mg_gff::Struct::new(0);

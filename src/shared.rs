@@ -335,6 +335,36 @@ fn patch_fslit(stock: &str) -> Result<String> {
     Ok(made_from("fslit") + &s)
 }
 
+/// The tree placeables' shader, `ls_tr_fs` (generator/object_shade.rs): `ls_lm_fs` with its shade from the material parameter
+/// `lsTreeShade` (the shade at a tree's foot and top, and their heights) by the height drawn, in place of the shadow map. Zero, as
+/// the MTR leaves it, the tree is lit as stock. In the area's hak, as only an area with shaded trees uses it.
+pub fn tree_shader() -> Result<String> {
+    let fs = shaders()?.into_iter().find(|(n, _)| *n == "ls_lm_fs").map(|(_, t)| t).context("no ls_lm_fs")?;
+    patch_tree(&fs)
+}
+
+/// `ls_lm_fs` (made by [`patch_fslit`]) as the tree shader (see [`tree_shader`]).
+fn patch_tree(ls_lm_fs: &str) -> Result<String> {
+    let s = replace_line(
+        ls_lm_fs,
+        "fslit",
+        "uniform lowp int texture7Bound;",
+        &["uniform lowp int texture7Bound;", "uniform vec4 lsTreeShade;"],
+    )?;
+    let s = replace_line(&s, "fslit", "if (texture7Bound != 0)", &["if (lsTreeShade.w > lsTreeShade.z)"])?;
+    replace_line(
+        &s,
+        "fslit",
+        "vec3 lsShade = ApplyColorSpace(texture2D(texUnit7, vShadowUV).rgb);",
+        &[
+            "// A tree placeable's shade, by the height drawn (area metres).",
+            "highp float lsZ = (m_view_inv * vec4(vPosView, 1.0)).z;",
+            "float lsT = clamp((lsZ - lsTreeShade.z) / (lsTreeShade.w - lsTreeShade.z), 0.0, 1.0);",
+            "vec3 lsShade = ApplyColorSpace(vec3(mix(lsTreeShade.x, lsTreeShade.y, lsT)));",
+        ],
+    )
+}
+
 /// `ls_lm_fs` (made by [`patch_fslit`]) drawing its texture from three sides by the slope ([`crate::triplanar`]): after the stock
 /// shader has read its inputs, the texture's colour is sampled again at the world position (from the view position and the
 /// camera's inverse view matrix, as the game's own keyhole shader finds it) along x, along y and from above, weighted by the vertex
