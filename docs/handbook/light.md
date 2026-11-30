@@ -24,6 +24,9 @@ panels: picking a tool closes it, and `L` opens it again.
 - **Baked shadows:** how dark the shade is that the export bakes into the tiles under scenery (trees, rocks, what you placed or
   scattered). It shades only the sun's or the moon's light: a tile light, a torch or a glowing mesh in a tree's shade keeps its
   full light.
+  The baked objects take the same shade as the ground they stand on: a tree in a cliff's shadow, or a fern under another
+  tree's crown, comes out as dark as the ground around it, while a crown that reaches up out of the shadow stays lit. Objects
+  you place as placeables are lit by the game alone.
 
 **The sun's side.** The game's sun and moon always shine from the north-east, high up, whatever the hour: a cliff facing south
 or west is never in the sun. Such ground takes the area's **Shade** light and some of the sun's or the moon's bounced off the

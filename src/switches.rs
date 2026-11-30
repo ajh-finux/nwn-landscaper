@@ -73,6 +73,11 @@ pub const SWITCHES: &[(&str, &str, Effect)] = {
             "each baked object's each mesh its own node in a tile (the old way), not one node a texture and look: to compare",
             X,
         ),
+        (
+            "LS_UNSHADED_OBJECTS",
+            "baked objects drawn by the game's own shader, not shaded as the ground under them (the old way): to compare",
+            X,
+        ),
         ("LS_NO_ORIGINAL", "an imported area without the original's identity, scripts and objects: to test pathing alone", X),
         (
             "LS_REBUILD_ALL",

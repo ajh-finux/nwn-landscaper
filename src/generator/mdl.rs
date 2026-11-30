@@ -102,7 +102,7 @@ fn lit(props: &str) -> &'static str {
 /// A trimesh of the triangles listed (three corners each, with their own texture coordinates), as copied from another model.
 /// `normals`, one a corner, when the model gave them: written as the mesh's normals, so it shades as the model does. Without, each
 /// face keeps its own flat normal (smoothing group 0). Corners at the same place with the same texture coordinates (and normal)
-/// are one vertex.
+/// are one vertex. `uvs1`, one a corner, when given: second texture coordinates (a baked object's shade, [`super::object_shade`]).
 pub(super) fn trimesh_listed(
     out: &mut String,
     name: &str,
@@ -112,14 +112,18 @@ pub(super) fn trimesh_listed(
     verts: &[[f32; 3]],
     uvs: &[[f32; 2]],
     normals: Option<&[[f32; 3]]>,
+    uvs1: Option<&[[f32; 2]]>,
 ) {
     let normals = normals.filter(|n| n.len() == verts.len());
-    let (corners, vertex) = merged(verts, uvs, normals);
+    let uvs1 = uvs1.filter(|u| u.len() == verts.len());
+    let (corners, vertex) = merged(verts, uvs, normals, uvs1);
     let faces: Vec<[u32; 3]> = corners.as_chunks::<3>().0.to_vec();
     let pick = |list: &[[f32; 3]]| vertex.iter().map(|&k| list[k]).collect::<Vec<_>>();
-    let (v, t) = (pick(verts), vertex.iter().map(|&k| uvs[k]).collect::<Vec<_>>());
+    let pick2 = |list: &[[f32; 2]]| vertex.iter().map(|&k| list[k]).collect::<Vec<_>>();
+    let (v, t) = (pick(verts), pick2(uvs));
+    let t1 = uvs1.map(pick2);
     if let Some(n) = normals {
-        write_node(out, name, root, bitmap, props, &v, Some(&pick(n)), &t, None, None, &faces, &faces, &[]);
+        write_node(out, name, root, bitmap, props, &v, Some(&pick(n)), &t, t1.as_deref(), None, &faces, &faces, &[]);
         return;
     }
     let _ = writeln!(
@@ -135,6 +139,12 @@ pub(super) fn trimesh_listed(
     for t in &t {
         let _ = writeln!(out, "    {} {} 0", num(t[0]), num(t[1]));
     }
+    if let Some(t1) = &t1 {
+        let _ = writeln!(out, "  tverts1 {}", t1.len());
+        for t in t1 {
+            let _ = writeln!(out, "    {} {} 0", num(t[0]), num(t[1]));
+        }
+    }
     let _ = writeln!(out, "  faces {}", faces.len());
     for [a, b, c] in faces {
         let _ = writeln!(out, "    {a} {b} {c} 0 {a} {b} {c} 0");
@@ -142,20 +152,25 @@ pub(super) fn trimesh_listed(
     let _ = writeln!(out, "endnode");
 }
 
-/// Corner `k` of `verts`, `uvs` and `normals` as the compiler compares vertices: exactly, -0 as 0.
-fn corner(verts: &[[f32; 3]], uvs: &[[f32; 2]], normals: Option<&[[f32; 3]]>, k: usize) -> ([u32; 3], [u32; 2], [u32; 3]) {
+/// A corner as the compiler compares vertices: place, texture coordinates (both sets), normal.
+type Corner = ([u32; 3], [u32; 4], [u32; 3]);
+
+/// Corner `k` of `verts`, `uvs`, `normals` and `uvs1` as the compiler compares vertices: exactly, -0 as 0.
+fn corner(verts: &[[f32; 3]], uvs: &[[f32; 2]], normals: Option<&[[f32; 3]]>, uvs1: Option<&[[f32; 2]]>, k: usize) -> Corner {
     let bits = |x: f32| if x == 0.0 { 0 } else { x.to_bits() };
-    (verts[k].map(bits), uvs[k].map(bits), normals.map_or([0; 3], |n| n[k].map(bits)))
+    let [s, t] = uvs1.map_or([0; 2], |u| u[k].map(bits));
+    let [u, v] = uvs[k].map(bits);
+    (verts[k].map(bits), [u, v, s, t], normals.map_or([0; 3], |n| n[k].map(bits)))
 }
 
-/// The corners `verts`, `uvs` and `normals` (one each a corner) as vertices: each corner's vertex, and the corner each vertex is
-/// first listed at. Equal as the compiler compares them ([`corner`]).
-fn merged(verts: &[[f32; 3]], uvs: &[[f32; 2]], normals: Option<&[[f32; 3]]>) -> (Vec<u32>, Vec<usize>) {
-    let mut index: HashMap<([u32; 3], [u32; 2], [u32; 3]), u32> = HashMap::with_capacity(verts.len());
+/// The corners `verts`, `uvs`, `normals` and `uvs1` (one each a corner) as vertices: each corner's vertex, and the corner each
+/// vertex is first listed at. Equal as the compiler compares them ([`corner`]).
+fn merged(verts: &[[f32; 3]], uvs: &[[f32; 2]], normals: Option<&[[f32; 3]]>, uvs1: Option<&[[f32; 2]]>) -> (Vec<u32>, Vec<usize>) {
+    let mut index: HashMap<Corner, u32> = HashMap::with_capacity(verts.len());
     let mut first = Vec::new();
     let corners = (0..verts.len())
         .map(|k| {
-            *index.entry(corner(verts, uvs, normals, k)).or_insert_with(|| {
+            *index.entry(corner(verts, uvs, normals, uvs1, k)).or_insert_with(|| {
                 first.push(k);
                 first.len() as u32 - 1
             })
@@ -209,6 +224,8 @@ pub(super) struct Batch {
     pub(super) verts: Vec<[f32; 3]>,
     pub(super) uvs: Vec<[f32; 2]>,
     pub(super) normals: Vec<[f32; 3]>,
+    /// Each corner's shade ([`super::object_shade`]); empty: none, drawn by the game's own shader.
+    pub(super) shade: Vec<f32>,
 }
 
 impl Batch {
@@ -216,6 +233,7 @@ impl Batch {
         self.verts.append(&mut other.verts);
         self.uvs.append(&mut other.uvs);
         self.normals.append(&mut other.normals);
+        self.shade.append(&mut other.shade);
     }
 }
 
@@ -251,9 +269,12 @@ impl Batches {
             }
             let props = look.props() + &extra(&look);
             let normals = look.smooth.then_some(&b.normals[..]);
-            for r in node_ranges(&b.verts, &b.uvs, normals) {
+            let uvs1: Option<Vec<[f32; 2]>> = (!b.shade.is_empty() && b.shade.len() == b.verts.len())
+                .then(|| b.shade.iter().map(|&v| super::object_shade::uv(v)).collect());
+            for r in node_ranges(&b.verts, &b.uvs, normals, uvs1.as_deref()) {
                 let n = normals.map(|n| &n[r.clone()]);
-                trimesh_listed(out, &format!("{prefix}{node}"), root, &look.texture, &props, &b.verts[r.clone()], &b.uvs[r], n);
+                let u1 = uvs1.as_ref().map(|u| &u[r.clone()]);
+                trimesh_listed(out, &format!("{prefix}{node}"), root, &look.texture, &props, &b.verts[r.clone()], &b.uvs[r], n, u1);
                 *node += 1;
             }
         }
@@ -261,8 +282,14 @@ impl Batches {
 }
 
 /// The corners of `verts` (three a triangle) in runs of whole triangles of at most [`NODE_VERTICES`] vertices each.
-fn node_ranges(verts: &[[f32; 3]], uvs: &[[f32; 2]], normals: Option<&[[f32; 3]]>) -> Vec<std::ops::Range<usize>> {
+fn node_ranges(
+    verts: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    normals: Option<&[[f32; 3]]>,
+    uvs1: Option<&[[f32; 2]]>,
+) -> Vec<std::ops::Range<usize>> {
     let normals = normals.filter(|n| n.len() == verts.len());
+    let uvs1 = uvs1.filter(|u| u.len() == verts.len());
     let (mut out, mut start, mut seen) = (Vec::new(), 0, HashSet::new());
     for t in 0..verts.len() / 3 {
         if seen.len() + 3 > NODE_VERTICES {
@@ -271,7 +298,7 @@ fn node_ranges(verts: &[[f32; 3]], uvs: &[[f32; 2]], normals: Option<&[[f32; 3]]
             seen.clear();
         }
         for k in 3 * t..3 * t + 3 {
-            seen.insert(corner(verts, uvs, normals, k));
+            seen.insert(corner(verts, uvs, normals, uvs1, k));
         }
     }
     out.push(start..verts.len() / 3 * 3);
@@ -581,7 +608,7 @@ mod tests {
         let model =
             |node: &str| format!("newmodel m\nbeginmodelgeom m\nnode dummy m\n  parent NULL\nendnode\n{node}endmodelgeom m\ndonemodel m\n");
         let mut node = String::new();
-        trimesh_listed(&mut node, "o", "m", "tex", "", &verts, &uvs, None);
+        trimesh_listed(&mut node, "o", "m", "tex", "", &verts, &uvs, None, None);
         // (Two corners share both place and texture coordinates with an earlier one; -0 is 0.)
         assert_eq!((list(&node, "verts").len(), list(&node, "tverts").len(), list(&node, "faces").len()), (6, 6, 3));
         // As it was written before: a vertex a corner, smoothing group 1.
@@ -661,7 +688,7 @@ mod tests {
         let shared = [0.0, -h * 0.6, 0.8];
         let mut normals = [shared, [0.6, 0.0, 0.8], [0.0, 0.0, 1.0], shared, [0.0, 0.0, 1.0], [-0.6, 0.0, 0.8]];
         let mut node = String::new();
-        trimesh_listed(&mut node, "o", "m", "tex", "", &verts, &uvs, Some(&normals));
+        trimesh_listed(&mut node, "o", "m", "tex", "", &verts, &uvs, Some(&normals), None);
         assert_eq!((list(&node, "verts").len(), list(&node, "normals").len(), list(&node, "faces").len()), (4, 4, 2));
         // The compiled mesh has the normals given, a vertex each.
         let model = format!("newmodel m\nbeginmodelgeom m\nnode dummy m\n  parent NULL\nendnode\n{node}endmodelgeom m\ndonemodel m\n");
@@ -676,7 +703,7 @@ mod tests {
         // A corner at the same place with another normal is a vertex of its own: a hard edge stays hard.
         normals[3] = [0.0, 0.0, 1.0];
         let mut node = String::new();
-        trimesh_listed(&mut node, "o", "m", "tex", "", &verts, &uvs, Some(&normals));
+        trimesh_listed(&mut node, "o", "m", "tex", "", &verts, &uvs, Some(&normals), None);
         assert_eq!(list(&node, "verts").len(), 5);
     }
 }

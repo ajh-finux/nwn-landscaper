@@ -182,9 +182,107 @@ pub fn shade_lit(x: f32, y: f32, strength: f32, sun: bool, height: &dyn Fn(f32, 
     combine(strength, terrain(x, y, sun, height), OPEN)
 }
 
+/// The shade at a baked object's vertex `p`: [`combine`]'s value for a point above the ground, so the object darkens as the ground
+/// around it does. The terrain's sun shadow and sky from the vertex's own height (a crown over a cliff's shadow line stays lit), and
+/// what the other baked objects let through (`occ`; object `skip`, the vertex's own, lets everything through: a tree doesn't shade
+/// itself, the game's lighting already turns it from the sun). Seeded by its place, so a vertex two tiles share gets one value.
+pub fn object_vertex(
+    occ: Option<&crate::occluders::Occluders>,
+    p: [f32; 3],
+    skip: usize,
+    strength: f32,
+    sun: bool,
+    height: &dyn Fn(f32, f32) -> f32,
+) -> f32 {
+    let (x, y) = (p[0], p[1]);
+    let z = p[2].max(height(x, y));
+    let cast = if sun { cast_shadow(x, y, z, height) } else { 0.0 };
+    let hidden = occlusion(x, y, z, height);
+    let seed = p[0].to_bits().wrapping_mul(0x9E37_79B1)
+        ^ p[1].to_bits().wrapping_mul(0x85EB_CA77).rotate_left(11)
+        ^ p[2].to_bits().rotate_left(22);
+    let o = [x, y, z + 0.03];
+    let through = occ.map_or(OPEN, |occ| {
+        let lit = if sun {
+            let s = self::sun();
+            let (t1, t2) = frame(s);
+            let ray = |k: u32| {
+                let q = r2(k, seed ^ 0x5bd1_e995);
+                let (r, a) = (SUN_RADIUS * q[0].sqrt(), std::f32::consts::TAU * q[1]);
+                let d = [0, 1, 2].map(|i| s[i] + r * (a.cos() * t1[i] + a.sin() * t2[i]));
+                let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                occ.through_but(o, d.map(|v| v / l), 200.0, skip)
+            };
+            let first = [0, 1, 2, 3].map(ray);
+            if first.iter().all(|&v| v == first[0]) && (first[0] == 0.0 || first[0] == 1.0) {
+                first[0]
+            } else {
+                (first.iter().sum::<f32>() + (4..SUN_RAYS).map(ray).sum::<f32>()) / SUN_RAYS as f32
+            }
+        } else {
+            1.0
+        };
+        // The sky above it, cosine-weighted about up.
+        let sky = (0..SKY_RAYS)
+            .map(|k| {
+                let q = r2(k, seed ^ 0x2c1b_3c6d);
+                let (r, a) = (q[0].sqrt(), std::f32::consts::TAU * q[1]);
+                let d = [r * a.cos(), r * a.sin(), (1.0 - q[0]).sqrt()];
+                occ.through_but(o, d, SKY_REACH, skip)
+            })
+            .sum::<f32>()
+            / SKY_RAYS as f32;
+        Through { sun: lit, sky }
+    });
+    combine(strength, [cast, hidden], through)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A baked object of the triangles given (three corners each), solid.
+    fn object(positions: Vec<[f32; 3]>) -> crate::objects::Placed {
+        let n = positions.len();
+        crate::objects::Placed {
+            uvs: vec![[0.0, 0.0]; n],
+            normals: Vec::new(),
+            groups: vec![("solid".into(), 0, n / 3, 0)],
+            glow: Vec::new(),
+            footprint: Vec::new(),
+            min: [0.0; 3],
+            max: [0.0; 3],
+            baked: true,
+            halo: false,
+            what: String::new(),
+            model: [0; 20],
+            positions,
+        }
+    }
+
+    #[test]
+    fn a_baked_objects_vertex_in_shade_takes_the_shade_and_one_in_sun_none() {
+        // A 10 m wall along y at x 20..22, the sun towards +x +y: west of it in its shadow, east of it and far off in sun.
+        let wall = |x: f32, _y: f32| if (20.0..22.0).contains(&x) { 10.0 } else { 0.0 };
+        let shaded = object_vertex(None, [18.0, 10.0, 0.5], 0, 1.0, true, &wall);
+        assert!(shaded < 0.6, "{shaded}");
+        // As dark as the ground under it, near enough (the ground's own value: [`shade_lit`]).
+        assert!((shaded - shade_lit(18.0, 10.0, 1.0, true, &wall)).abs() < 0.1, "{shaded}");
+        assert_eq!(object_vertex(None, [60.0, 10.0, 0.5], 0, 1.0, true, &wall), 1.0);
+        // A crown above the wall's shadow line is lit.
+        assert!(object_vertex(None, [18.0, 10.0, 14.0], 0, 1.0, true, &wall) > 0.95);
+        // Under another object's roof, shaded; the roof's own corner, not by itself.
+        let flat = |_: f32, _: f32| 0.0;
+        let roof = object(vec![[-5.0, -5.0, 3.0], [5.0, -5.0, 3.0], [5.0, 5.0, 3.0], [-5.0, -5.0, 3.0], [5.0, 5.0, 3.0], [-5.0, 5.0, 3.0]]);
+        let fern = object(vec![[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.0, 0.0, 0.3]]);
+        let occ = crate::occluders::Occluders::build(&[roof, fern]).unwrap();
+        let under = object_vertex(Some(&occ), [0.0, 0.0, 0.3], 1, 1.0, true, &flat);
+        assert!(under < 0.5, "{under}");
+        assert_eq!(object_vertex(Some(&occ), [5.0, 5.0, 3.0], 0, 1.0, true, &flat), 1.0);
+        assert_eq!(object_vertex(Some(&occ), [30.0, 30.0, 0.3], 1, 1.0, true, &flat), 1.0);
+        // Shadows off: nothing.
+        assert_eq!(object_vertex(Some(&occ), [0.0, 0.0, 0.3], 1, 0.0, true, &flat), 1.0);
+    }
 
     #[test]
     fn a_wall_shades_the_side_away_from_the_sun() {

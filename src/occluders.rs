@@ -30,6 +30,8 @@ struct Tri {
     du1: [f32; 2],
     du2: [f32; 2],
     mask: u32,
+    /// The object's index in the scene.
+    owner: u32,
 }
 
 const NONE: u32 = u32::MAX;
@@ -146,7 +148,7 @@ impl Occluders {
         let mut stops_of: HashMap<String, [u8; 20]> = HashMap::new();
         let mut masks = Vec::new();
         let mut tris = Vec::new();
-        for p in objects.iter().filter(|p| p.baked) {
+        for (owner, p) in objects.iter().enumerate().filter(|(_, p)| p.baked) {
             for (texture, first, count, _) in &p.groups {
                 let mask = match by_name.get(texture) {
                     Some(m) => *m,
@@ -181,6 +183,7 @@ impl Occluders {
                         du1: [u1[0] - u0[0], u1[1] - u0[1]],
                         du2: [u2[0] - u0[0], u2[1] - u0[1]],
                         mask,
+                        owner: owner as u32,
                     });
                 }
             }
@@ -309,8 +312,8 @@ impl Occluders {
     }
 
     /// Calls `hit(triangle, u, v)` for each triangle a ray from `o` along `d` (unit) crosses before `far`, in no order, until it
-    /// returns true.
-    fn hits(&self, o: [f32; 3], d: [f32; 3], far: f32, mut hit: impl FnMut(&Tri, f32, f32) -> bool) {
+    /// returns true; object `skip`'s own triangles aside.
+    fn hits(&self, o: [f32; 3], d: [f32; 3], far: f32, skip: u32, mut hit: impl FnMut(&Tri, f32, f32) -> bool) {
         let inv = d.map(|v| if v.abs() < 1e-9 { 1e9_f32.copysign(v) } else { 1.0 / v });
         let mut stack = [0u32; 64];
         let mut sp = 1;
@@ -333,7 +336,7 @@ impl Occluders {
                 sp += 2;
                 continue;
             }
-            for t in &self.tris[n.start as usize..(n.start + n.count) as usize] {
+            for t in self.tris[n.start as usize..(n.start + n.count) as usize].iter().filter(|t| t.owner != skip) {
                 // Möller-Trumbore, both sides.
                 let p = cross(d, t.e2);
                 let det = dot(t.e1, p);
@@ -363,8 +366,15 @@ impl Occluders {
 
     /// How much light gets from `o` along `d` (unit) to `far` metres: 1 all, 0 none (each surface crossed takes its opacity).
     pub fn through(&self, o: [f32; 3], d: [f32; 3], far: f32) -> f32 {
+        self.through_but(o, d, far, u32::MAX as usize)
+    }
+
+    /// [`Occluders::through`], object `skip` (its index in the scene) letting everything through: a baked object's vertex isn't
+    /// shaded by its own triangles.
+    pub fn through_but(&self, o: [f32; 3], d: [f32; 3], far: f32, skip: usize) -> f32 {
+        let skip = u32::try_from(skip).unwrap_or(u32::MAX);
         let mut left = 1.0f32;
-        self.hits(o, d, far, |t, u, v| {
+        self.hits(o, d, far, skip, |t, u, v| {
             let opacity = match t.mask {
                 NONE => 1.0,
                 m => self.masks[m as usize].at(t.uv[0] + u * t.du1[0] + v * t.du2[0], t.uv[1] + u * t.du1[1] + v * t.du2[1]),
@@ -378,7 +388,7 @@ impl Occluders {
     /// Whether a ray from `o` along `d` (unit) meets a solid surface (not a cut-out) before `far` metres.
     fn blocked(&self, o: [f32; 3], d: [f32; 3], far: f32) -> bool {
         let mut solid = false;
-        self.hits(o, d, far, |t, _, _| {
+        self.hits(o, d, far, u32::MAX, |t, _, _| {
             solid = t.mask == NONE;
             solid
         });

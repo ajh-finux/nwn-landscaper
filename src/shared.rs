@@ -101,8 +101,9 @@ fn stamp() -> Result<String> {
         }
     }
     shaders()?.hash(&mut h);
-    // (2: the chasm fade joined the black; 3: the triplanar shader; 4: the edge scenery's fade; 5: the blended ground's)
-    5u32.hash(&mut h);
+    // (2: the chasm fade joined the black; 3: the triplanar shader; 4: the edge scenery's fade; 5: the blended ground's; 6: baked
+    // objects' lsNoBounce)
+    6u32.hash(&mut h);
     Ok(format!("{:016x}", h.finish()))
 }
 
@@ -115,7 +116,8 @@ fn stamp() -> Result<String> {
 /// other. Where nothing else lights the ground, this is the stock colour times the shadow map, as before.
 ///
 /// - `ls_lighting`: inc_lighting with the area's ambient and diffuse colours multiplied by `lsAreaShade` (1 unless a shader sets
-///   it), and steep ground given some of the sun or moon bounced off the ground ([`BOUNCE`]). Included before `inc_standard`, it
+///   it), and steep ground given some of the sun or moon bounced off the ground ([`BOUNCE`]; not on a baked object's material,
+///   whose `lsNoBounce` is 1: generator/object_shade.rs). Included before `inc_standard`, it
 ///   takes stock's place (same include guard).
 /// - `ls_lm_vs`: vslit, passing the second texture coordinates (MDL tverts1) on to the fragment shader. Lit per vertex (the game's
 ///   "Minimal" shader setting), it lights each vertex a second time without the area's light, for the fragment shader to blend.
@@ -215,10 +217,12 @@ fn patch_lighting(stock: &str) -> Result<String> {
             "uniform vec3 lightAreaDiffuseDirection;",
             "// The Landscaper's baked shade on the area's sun or moon, set by its tile shaders.",
             "highp vec3 lsAreaShade = vec3(1.0);",
+            "// 1 on a baked object's material (its MTR's parameter): no light bounced off the ground, so in full sun it is lit as stock.",
+            "uniform float lsNoBounce;",
         ],
     )?;
     let bounce = format!(
-        "AmbientLight = (lightAreaAmbient + lightAreaDiffuse * ({:.2} * (1.0 - normalize(mat3(m_view_inv) * vNormalThis).z))) * lsAreaShade;",
+        "AmbientLight = (lightAreaAmbient + lightAreaDiffuse * ({:.2} * (1.0 - lsNoBounce) * (1.0 - normalize(mat3(m_view_inv) * vNormalThis).z))) * lsAreaShade;",
         BOUNCE / 2.0
     );
     let s = replace_line(
@@ -619,9 +623,11 @@ mod tests {
             "uniform vec3 lightAreaDiffuse;",
             "uniform vec3 lightAreaDiffuseDirection;",
             "highp vec3 lsAreaShade = vec3(1.0);",
+            "uniform float lsNoBounce;",
             "void ComputeLighting(inout vec4 ColorIO, vec3 vNormalThis)",
             "{",
-            "AmbientLight = (lightAreaAmbient + lightAreaDiffuse * (0.25 * (1.0 - normalize(mat3(m_view_inv) * vNormalThis).z))) * lsAreaShade;",
+            "AmbientLight = (lightAreaAmbient + lightAreaDiffuse * (0.25 * (1.0 - lsNoBounce) * (1.0 - normalize(mat3(m_view_inv) * vNormalThis).z))) \
+             * lsAreaShade;",
             "ComputeDiffuseLighting(lightAreaDiffuse * lsAreaShade, lightAreaDiffuseDirection, vNormalThis, 1.0, false);",
             "for (int i = 0; i < numLights; i++) {}",
             "}",

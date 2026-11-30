@@ -13,7 +13,7 @@ use super::{
     minimap_name, mtr_name, normal_z, num, render_point, shadow_name, split, terrain_mesh, tile_level, tile_mtr, tile_name, tiles_x,
     tiles_y, tileset_name, transition, trimesh, trimesh_full, trimesh_with,
 };
-use super::{mdl, overhang, simplify};
+use super::{mdl, object_shade, overhang, simplify};
 use crate::{ambience, heightmap, objects, paint, shared, triplanar};
 
 /// How high a tile's two main lights hang over its highest ground (m), as the stock tiles' do over theirs.
@@ -33,7 +33,7 @@ fn fade_cut(min_z: f32, max_z: f32) -> Option<f32> {
 
 /// Tile (tx, ty)'s model; `mtrs` gets the materials of its shadowed meshes (when shadows are on: `shadow`). `ambience`: the
 /// particle placements baked into it, and the pack they come from. `overhang`: the edge scenery a boundary tile draws over the
-/// halo.
+/// halo. `shaded`: the baked textures whose objects are shaded as the ground under them ([`object_shade`]).
 pub(super) fn tile_model(
     name: &str,
     tx: usize,
@@ -44,6 +44,7 @@ pub(super) fn tile_model(
     mtrs: &mut Vec<(String, String)>,
     ambience: Option<(&[ambience::Baked], &ambience::Pack)>,
     overhang: Option<&overhang::Overhang>,
+    shaded: Option<&object_shade::Materials>,
 ) -> String {
     let (ox, oy) = (tx as f32 * TILE + TILE / 2.0, ty as f32 * TILE + TILE / 2.0);
     let base = tile_level(tx, ty) as f32 * transition();
@@ -357,7 +358,19 @@ pub(super) fn tile_model(
             .filter(|(_, o)| !o.halo && o.max[0] > x0 && o.min[0] < x0 + TILE && o.max[1] > y0 && o.min[1] < y0 + TILE)
             // (What an original tile kept as it was stands on: its own model draws it.)
             .filter(|(i, _)| !kept_owner(*i));
-        baked_nodes(&mut s, name, inside, [x0, y0], [ox, oy, base], mdl::Batches::new());
+        // Each vertex's shade, once (a vertex on the tile's edge is worked out by both tiles, alike: no seam).
+        let strength = super::painter::shadow_strength();
+        let terrain = heightmap::current();
+        let ground = |x: f32, y: f32| terrain.as_ref().map_or_else(|| height(x, y), |t| t.at(x, y));
+        let sun = !terrain.as_ref().is_some_and(|h| h.underground);
+        let seen = std::cell::RefCell::new(std::collections::HashMap::<(usize, [u32; 3]), f32>::new());
+        let at = |i: usize, p: [f32; 3]| {
+            *seen.borrow_mut().entry((i, p.map(f32::to_bits))).or_insert_with(|| {
+                crate::shade::object_vertex(scene.occluders(), p, i, strength, sun, &ground) * entrance::darkness(p[0], p[1])
+            })
+        };
+        let shading = shaded.map(|m| (m, &at as &dyn Fn(usize, [f32; 3]) -> f32));
+        baked_nodes(&mut s, name, inside, [x0, y0], [ox, oy, base], mdl::Batches::new(), shading);
     }
     if let Some(water) = water_surface(tx, ty) {
         let (wtex, wprops) = super::water_mesh();
@@ -397,7 +410,8 @@ fn kept_owner(i: usize) -> bool {
 }
 
 /// The baked ones of `list` (by their index in the scene) clipped to the tile whose low corner is `corner`, written as
-/// `{name}_o{n}` nodes, moved by `origin`, gathered by `batches`. A tall model's crown, cut flat over its trunk, fades.
+/// `{name}_o{n}` nodes, moved by `origin`, gathered by `batches`. A tall model's crown, cut flat over its trunk, fades. `shading`:
+/// the textures shaded ([`object_shade`]) and the shade at a point of object `i`, its place in the area.
 fn baked_nodes<'a>(
     s: &mut String,
     name: &str,
@@ -405,12 +419,14 @@ fn baked_nodes<'a>(
     [x0, y0]: [f32; 2],
     [ox, oy, base]: [f32; 3],
     mut batches: mdl::Batches,
+    shading: Option<(&object_shade::Materials, &dyn Fn(usize, [f32; 3]) -> f32)>,
 ) {
     let (x1, y1) = (x0 + TILE, y0 + TILE);
     for (i, o) in list.filter(|(_, o)| o.baked) {
         let cut = fade_cut(o.min[2], o.max[2]);
         let smooth = !o.normals.is_empty();
         for (k, (texture, first, count, hint)) in o.groups.iter().enumerate() {
+            let shade = shading.filter(|(m, _)| m.of(texture).is_some()).map(|(_, at)| at);
             // The solid part, then the part that fades.
             let mut parts: [mdl::Batch; 2] = Default::default();
             for t in *first..first + count {
@@ -422,6 +438,9 @@ fn baked_nodes<'a>(
                 for (part, pieces) in parts.iter_mut().zip([below, above]) {
                     for piece in pieces {
                         for (p, u, n) in objects::clip(piece, x0, x1, y0, y1) {
+                            if let Some(at) = shade {
+                                part.shade.extend(p.map(|v| at(i, v)));
+                            }
                             part.verts.extend(p.map(|v| [v[0] - ox, v[1] - oy, v[2] - base]));
                             part.uvs.extend(u);
                             if smooth {
@@ -438,7 +457,9 @@ fn baked_nodes<'a>(
             }
         }
     }
-    batches.write(s, &format!("{name}_o"), &mut 0, name, |_| String::new());
+    batches.write(s, &format!("{name}_o"), &mut 0, name, |look| {
+        shading.and_then(|(m, _)| m.of(&look.texture)).map_or_else(String::new, |m| format!("  materialname {m}\n"))
+    });
 }
 
 /// What a face of a tile's ground is drawn as.
@@ -778,7 +799,7 @@ mod tests {
         let copies: Vec<objects::Placed> = (0..12).map(|k| fern(0.5 + (k % 4) as f32 * 2.0, 0.5 + (k / 4) as f32 * 3.0)).collect();
         let write = |apart: bool| {
             let mut s = String::new();
-            baked_nodes(&mut s, "t", copies.iter().enumerate(), [0.0, 0.0], [5.0, 5.0, 0.0], mdl::Batches::apart(apart));
+            baked_nodes(&mut s, "t", copies.iter().enumerate(), [0.0, 0.0], [5.0, 5.0, 0.0], mdl::Batches::apart(apart), None);
             s
         };
         let faces = |s: &str| s.lines().filter_map(|l| l.trim().strip_prefix("faces ")).map(|n| n.parse::<usize>().unwrap()).sum::<usize>();

@@ -366,7 +366,7 @@ impl Overhang {
                 let verts: Vec<[f32; 3]> = water.iter().map(|p| [p[0] - ox, p[1] - oy, p[2] - base]).collect();
                 let uvs: Vec<[f32; 2]> = water.iter().map(|p| [p[0] / WATER_METRES, p[1] / WATER_METRES]).collect();
                 let (wtex, wprops) = super::water_mesh();
-                mdl::trimesh_listed(&mut s, &format!("{name}_hw{n}"), name, &wtex, &wprops, &verts, &uvs, None);
+                mdl::trimesh_listed(&mut s, &format!("{name}_hw{n}"), name, &wtex, &wprops, &verts, &uvs, None, None);
             }
         }
         if let Some(list) = self.trees.get(&(tx, ty)) {

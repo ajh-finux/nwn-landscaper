@@ -243,6 +243,8 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     let edges = heightmap::current()
         .map_or_else(|| crate::export_settings::Settings::of(None, None).edge, |h| h.export_settings().edge && !h.underground);
     let overhang = if edges { super::overhang::Overhang::plan(dump.then_some(out_dir))? } else { None };
+    // The baked textures whose objects are shaded as the ground under them (object_shade.rs).
+    let shaded = super::object_shade::Materials::plan(strength);
     lap("planned");
     // (The browser's engine works on one thread, whatever it is told.)
     let threads = if cfg!(target_family = "wasm") { 1 } else { crate::config::export_threads() };
@@ -296,7 +298,8 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         phase(0);
         let mut mtrs = Vec::new();
         let particles = pack.zip(ambience.tiles.get(&(tx, ty))).map(|(p, b)| (b.as_slice(), p));
-        let text = tile_model(&name, tx, ty, &w, painter.as_ref(), strength > 0.0, &mut mtrs, particles, overhang.as_ref());
+        let text =
+            tile_model(&name, tx, ty, &w, painter.as_ref(), strength > 0.0, &mut mtrs, particles, overhang.as_ref(), shaded.as_ref());
         phase(1);
         let mini = minimap(tx, ty, painter.as_ref());
         phase(4);
@@ -385,6 +388,15 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     }
     if strength > 0.0 {
         paint::write_png(&out_dir.join("shadows.png"), &shadows)?;
+    }
+    // The baked objects' shade: their materials, and the ramp they read it from.
+    if let Some(m) = &shaded {
+        let ramp = super::object_shade::ramp_name();
+        owned.push((ResRef::from_str(&ramp)?, ResType::TGA, super::object_shade::ramp_tga()));
+        owned.push((ResRef::from_str(&ramp)?, ResType::TXI, b"clamp 3\r\n".to_vec()));
+        for (name, mtr) in m.files() {
+            owned.push((ResRef::from_str(&name)?, ResType::MTR, mtr.into_bytes()));
+        }
     }
     // The halo's pictures and materials, and the tree cards' atlases (named by their model: the same in every area).
     if let Some(o) = &overhang {
