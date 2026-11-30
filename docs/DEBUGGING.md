@@ -52,8 +52,9 @@ A switch is on when it is set to anything (`LS_TIMING=1`); one that takes a valu
 | `LS_SCORE_TGA32` | Every score map a 32-bit TGA (the old way), not 24-bit where it holds three paints or fewer | *differs* |
 | `LS_FULL_GROUND` | Each tile's ground as the whole 0.5 m grid, not simplified where it is plain | *differs* |
 | `LS_FULL_WALKMESH` | Each tile's walkmesh as the plan made it, not simplified where it is plain | *differs* |
-| `LS_GROUND_HEIGHT` | How far the simplified ground may stray from the grid, in metres (default 0.01) | *differs* |
-| `LS_GROUND_ANGLE` | How far the simplified ground's normals may turn from the grid's, in degrees (default 1) | *differs* |
+| `LS_FINE_MESHES` | The ground and walkmesh simplified as before 2026-11-30: ground within 1 cm and 1 degree everywhere, walkmesh within 1 cm with its border kept | *differs* |
+| `LS_GROUND_HEIGHT` | How far the simplified ground may stray from the grid, in metres (default 0.02, 0.01 near water) | *differs* |
+| `LS_GROUND_ANGLE` | How far the simplified ground's normals may turn from the grid's, in degrees (default 3, 1 near water) | *differs* |
 | `LS_SHADOW` | How dark baked shadows are, 0 to 1, over the editor's setting | *differs* |
 | `LS_SHADOW_DEBUG` | `half` or `corner`: test patterns in the shadow maps, to see how the game lays them | *differs* |
 | `LS_MINIMAP` | `terrain`: the minimaps from the terrain alone, not the area drawn from above with what stands on it | *differs* |

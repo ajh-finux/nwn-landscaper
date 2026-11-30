@@ -34,7 +34,7 @@ closes the dialog without exporting. For a canvas, the dialog's choices are its 
   past the edge but the fog colour.
 - **Imported tiles** (an imported area only): **Keep untouched tiles** (the default) leaves every tile you didn't change as the
   original tileset's own ([An imported area's tiles](#an-imported-areas-tiles)); **Rebuild every tile** builds them all again,
-  as the Landscaper's own. Kept, the untouched Lake Dantuc adds 2.3 MB to the hak; rebuilt, 56.8 MB.
+  as the Landscaper's own. Kept, the untouched Lake Dantuc adds 2.3 MB to the hak; rebuilt, about 53 MB.
 - **Ground picture size**: each baked tile's ground picture, **512 px** for its 10 m (the default), **256 px** (a quarter of the
   pictures' size in the hak, and softer) or **1024 px** (sharper up close, four times their size). Blended ground has few baked
   pictures, so it changes little there.
@@ -55,7 +55,7 @@ looks, not what the export builds.
 tiles mix textures in the open area and what each way costs there.
 
 - **Blended** (the default): the game mixes the library textures as it draws, from a small map a tile (12 KB for two or three
-  textures, 16 KB for four, up to 32 KB for more). The grassland showcase's hak is 27 MB instead of 53 MB and its export five
+  textures, 16 KB for four, up to 32 KB for more). The grassland showcase's hak is 22 MB instead of 49 MB and its export five
   times faster, the edge scenery's pictures shrink the same way, and up close the ground is as sharp as a tile of one texture.
   It is slower to draw where textures meet: on a GTX 1050 or a laptop's Intel Iris Plus, about a tenth to a third fewer frames
   there. Players with an older or slower graphics card feel it first.
