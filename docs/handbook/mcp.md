@@ -19,10 +19,11 @@ model, and the Landscaper's MCP server is the client's way into the session.
 
 ## Set it up
 
-The MCP server is in the editor's repository, [nwn-landscaper-web](https://github.com/plenarius/nwn-landscaper-web), in its
-`mcp/` folder. It needs [Node.js](https://nodejs.org/) 24 or later.
+The MCP server comes with the Landscaper's download (the archive, not the installers): `web/mcp/server.js` in the folder you
+unpacked, its packages beside it. It needs [Node.js](https://nodejs.org/) 24 or later.
 
-1. Get the editor's files at the version of your Landscaper (the same release tag), and install the server's two packages:
+1. Find `web/mcp/server.js` in the unpacked download. With an installer, or to work on it, get the editor's files at the
+   version of your Landscaper (the same release tag) and install the server's two packages instead:
 
     ```sh
     git clone --branch vX.Y.Z https://github.com/plenarius/nwn-landscaper-web
@@ -42,7 +43,7 @@ The MCP server is in the editor's repository, [nwn-landscaper-web](https://githu
 ### Claude Code
 
 ```sh
-claude mcp add landscaper -- node /path/to/nwn-landscaper-web/mcp/server.js --name Claude --area town
+claude mcp add landscaper -- node /path/to/nwn-landscaper/web/mcp/server.js --name Claude --area town
 ```
 
 Then ask in Claude Code, for example: "Raise a small hill near the middle of the area and tell me in chat." Claude Code asks
@@ -58,13 +59,13 @@ Add the server to Claude Desktop's configuration file (Settings, Developer, Edit
     "mcpServers": {
         "landscaper": {
             "command": "node",
-            "args": ["/path/to/nwn-landscaper-web/mcp/server.js", "--name", "Claude", "--area", "town"]
+            "args": ["/path/to/nwn-landscaper/web/mcp/server.js", "--name", "Claude", "--area", "town"]
         }
     }
 }
 ```
 
-On Windows, write the path with forward slashes or doubled backslashes (`C:/Users/you/nwn-landscaper-web/mcp/server.js`).
+On Windows, write the path with forward slashes or doubled backslashes (`C:/Users/you/nwn-landscaper/web/mcp/server.js`).
 
 ### On a team server
 
