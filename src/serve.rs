@@ -17,6 +17,7 @@ mod files;
 mod haks;
 mod import;
 mod invites;
+mod look;
 mod open_files;
 mod packs;
 mod previews;

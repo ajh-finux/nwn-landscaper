@@ -27,6 +27,10 @@ and autosave takes over again.
   Ctrl+Z goes on to the change before it. Undo waits a moment after a change, until the change has reached the others.
 - **The connection drops:** the status bar says `connection lost: edits wait, reconnecting…`, the tools stop taking edits,
   and the editor reconnects by itself. Nothing is lost when the engine restarts.
+- **Chat:** while the area is shared, the chat at the lower right talks to everyone in the session. Its × closes it; **Chat**
+  in the status bar opens it again. The chat is no part of the area: it isn't saved with it, and undo leaves it alone.
+- **An AI can join** through MCP, from Claude Code, Claude Desktop or another AI client: the list says `Claude (AI)`, and it
+  edits, looks and chats as a participant. See [An AI in the session](mcp.md).
 - **Canvases** can't be shared live, only single areas.
 - **Who can join:** on your own machine the engine answers this machine only, so the editors sharing are browser tabs on it.
   On a team server each workspace is its owner's: it is you on several computers, and the people you invite (below).

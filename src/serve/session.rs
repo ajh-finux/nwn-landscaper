@@ -17,9 +17,12 @@
 //! - `GET /api/session/snapshot?area=`: the area as last saved, with `X-Landscaper-Seq` and `X-Landscaper-Version`.
 //! - `PUT /api/session/snapshot?area=&pid=&seq=&fingerprint=`: the area at command `seq`, to save.
 //! - `GET /api/session?area=`: whether a session is open on the area (`{ active, participants, unsaved }`).
+//! - `POST /api/session/chat?area=&pid=` (`{ text }`): a chat message to everyone in the session, answers `{ no }`.
+//! - `POST /api/session/look?area=&pid=&view=` (the area as a save holds it), `GET /api/session/look?area=&job=`: the area drawn
+//!   in game by nwn-bake ([`super::look`]).
 //!
 //! The log's commands since the last save are also in `areas/<name>.session.jsonl`, appended before each is acknowledged, so a
-//! restart loses none.
+//! restart loses none. The chat is the session's alone, in memory: never part of the log, the area or its undo.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write;
@@ -47,6 +50,13 @@ const RESUME_KEEP: usize = 512;
 const PARTICIPANTS_MAX: usize = 16;
 const SESSIONS_MAX: usize = 64;
 const STREAMS_MAX: usize = 128;
+/// Chat: the messages a session keeps for those who join or reconnect, the most the hello carries, the longest message
+/// (characters), and how many one participant may send in [`CHAT_WINDOW`].
+const CHAT_KEEP: usize = 200;
+const CHAT_HELLO: usize = 50;
+const CHAT_CHARS: usize = 2000;
+const CHAT_BURST: usize = 10;
+const CHAT_WINDOW: Duration = Duration::from_secs(10);
 /// How often a quiet stream sends a ping: an editor that went without a word is found by the write that fails (the second after
 /// it went), and the editor takes a stream quiet for twice this as dropped.
 const HEARTBEAT: Duration = Duration::from_secs(5);
@@ -88,6 +98,49 @@ fn jstr(s: &str) -> String {
     serde_json::Value::from(s).to_string()
 }
 
+/// Whether a participant is a person at an editor or an AI through the MCP server (landscaper-web's `mcp/`): the others see
+/// which, and an AI's name is marked as one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Human,
+    Agent,
+}
+
+impl Kind {
+    fn of(s: Option<&str>) -> Kind {
+        if s == Some("agent") { Kind::Agent } else { Kind::Human }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Kind::Human => "human",
+            Kind::Agent => "agent",
+        }
+    }
+}
+
+/// One chat message: `no` numbers them in the order the engine took them (from the session's start in Unix milliseconds, so a
+/// session read back after a restart never gives a number twice), `at` when (Unix milliseconds).
+#[derive(Clone, Debug)]
+struct Chat {
+    no: u64,
+    at: u64,
+    pid: String,
+    by: String,
+    kind: Kind,
+    text: String,
+}
+
+impl Chat {
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({ "no": self.no, "at": self.at, "pid": self.pid, "by": self.by, "kind": self.kind.as_str(), "text": self.text })
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
 /// Someone in the session: `by` is how the others see them (the sign-in name on a team server, the name they gave on your own
 /// machine), `user` who sent the join (the acting user), `base` the first command their undo history holds.
 #[derive(Clone, Debug)]
@@ -95,11 +148,14 @@ struct Participant {
     pid: String,
     by: String,
     user: String,
+    kind: Kind,
     base: u64,
     streams: usize,
     /// Whether they have opened a stream yet (the grace before their first is [`JOIN_GRACE`]).
     streamed: bool,
     since: Instant,
+    /// When they sent their last chat messages, for [`CHAT_BURST`].
+    said: VecDeque<Instant>,
 }
 
 /// What a stream tells its editor besides the commands.
@@ -142,6 +198,9 @@ struct State {
     ended: Option<String>,
     /// Participants taken out of the session (an invite revoked or ended), with why: their streams say so and end.
     removed: VecDeque<(String, String)>,
+    /// The last [`CHAT_KEEP`] chat messages, and the number the last one took.
+    chat: VecDeque<Chat>,
+    chat_no: u64,
 }
 
 impl State {
@@ -163,6 +222,8 @@ impl State {
             last_save: None,
             ended: None,
             removed: VecDeque::new(),
+            chat: VecDeque::new(),
+            chat_no: now_ms(),
         }
     }
 
@@ -189,12 +250,16 @@ impl State {
     }
 
     fn presence(&self) -> serde_json::Value {
-        let list: Vec<_> = self.participants.iter().map(|p| serde_json::json!({ "pid": p.pid, "by": p.by, "base": p.base })).collect();
+        let list: Vec<_> = self
+            .participants
+            .iter()
+            .map(|p| serde_json::json!({ "pid": p.pid, "by": p.by, "kind": p.kind.as_str(), "base": p.base }))
+            .collect();
         serde_json::json!({ "participants": list, "floor": self.floor() })
     }
 
     /// Adds participant `pid` (or finds them again after a restart, or a reconnect past [`GRACE`]).
-    fn enter(&mut self, pid: &str, by: &str, user: &str, base: u64) -> Result<(), Refused> {
+    fn enter(&mut self, pid: &str, by: &str, user: &str, kind: Kind, base: u64) -> Result<(), Refused> {
         if let Some(p) = self.participants.iter_mut().find(|p| p.pid == pid) {
             if p.user != user {
                 return Err(refused(403, "that participant is someone else's"));
@@ -208,10 +273,12 @@ impl State {
             pid: pid.to_string(),
             by: by.to_string(),
             user: user.to_string(),
+            kind,
             base,
             streams: 0,
             streamed: false,
             since: Instant::now(),
+            said: VecDeque::new(),
         });
         self.note(Note::Presence);
         Ok(())
@@ -261,6 +328,40 @@ impl State {
             Some(p) if p.user != user => Err(refused(403, "that participant is someone else's")),
             Some(_) => Ok(()),
         }
+    }
+
+    /// Participant `pid`'s chat message `text`: plain text, trimmed, [`CHAT_CHARS`] at most, its sender's name and kind from
+    /// their place in the session (never from the message). Its number.
+    fn say(&mut self, pid: &str, text: &str) -> Result<u64, Refused> {
+        // (Line breaks and tabs stay; other control characters are dropped.)
+        let text: String = text.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect();
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(refused(400, "a chat message has some text"));
+        }
+        if text.chars().count() > CHAT_CHARS {
+            return Err(refused(400, &format!("a chat message is {CHAT_CHARS} characters at most")));
+        }
+        let p = self.participants.iter_mut().find(|p| p.pid == pid).ok_or_else(|| refused(409, "not in this area's live session"))?;
+        while p.said.front().is_some_and(|t| t.elapsed() >= CHAT_WINDOW) {
+            p.said.pop_front();
+        }
+        if p.said.len() >= CHAT_BURST {
+            return Err(refused(429, &format!("at most {CHAT_BURST} chat messages in {} s: wait a moment", CHAT_WINDOW.as_secs())));
+        }
+        p.said.push_back(Instant::now());
+        let (by, kind) = (p.by.clone(), p.kind);
+        self.chat_no += 1;
+        self.chat.push_back(Chat { no: self.chat_no, at: now_ms(), pid: pid.to_string(), by, kind, text: text.to_string() });
+        while self.chat.len() > CHAT_KEEP {
+            self.chat.pop_front();
+        }
+        Ok(self.chat_no)
+    }
+
+    /// The last [`CHAT_HELLO`] chat messages, oldest first: what a stream's hello and a join carry.
+    fn chat_history(&self) -> Vec<serde_json::Value> {
+        self.chat.iter().skip(self.chat.len().saturating_sub(CHAT_HELLO)).map(Chat::json).collect()
     }
 
     /// Appends `cmd` (its JSON) as `pid`'s command `op`: its place in the log, and whether it was there already (a retry).
@@ -556,6 +657,15 @@ pub(super) fn remove_user(owner: &str, area: &str, user: &str, why: &str) -> usi
     n
 }
 
+/// Checks that `pid` is in the live session of area `name` and is `user`'s: the refusal to answer when not.
+pub(super) fn member_of(name: &str, pid: &str, user: &str) -> Result<(), Answer> {
+    let s = find(name, false).map_err(|r| answer(Err(r)))?.ok_or_else(|| {
+        answer(Err(Refused(409, serde_json::json!({ "error": "no live session on this area: join it first", "rejoin": true }))))
+    })?;
+    let st = s.lock();
+    st.member(pid, user).map_err(|r| answer(Err(r)))
+}
+
 /// Whether `owner`'s area `area` is being edited live now ("Shared with me" says so).
 pub(super) fn live_in(owner: &str, area: &str) -> bool {
     open_in(owner, area).is_some_and(|s| !s.lock().participants.is_empty())
@@ -610,11 +720,14 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
                 Ok(b) => b,
                 Err(refused) => return Some(refused),
             };
-            let given = serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["name"].as_str().map(clean_name));
+            let asked = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let given = asked["name"].as_str().map(clean_name);
+            let kind = Kind::of(asked["kind"].as_str());
             let by = if crate::workspace::team() { cx.me.name.clone() } else { given.unwrap_or_else(|| clean_name("")) };
-            let joined = join(&name, &by, &user);
+            let joined = join(&name, &by, &user, kind);
             let whose = crate::workspace::guest_of().map_or_else(|| "their own".to_string(), |o| format!("{o}'s, by invite"));
-            crate::audit::log("join", Some(&name), joined.is_ok(), &format!("the live session of {whose} {name}"));
+            let through = if kind == Kind::Agent { " (an AI, through MCP)" } else { "" };
+            crate::audit::log("join", Some(&name), joined.is_ok(), &format!("the live session of {whose} {name}{through}"));
             answer(joined)
         }
         (Method::Post, "/api/session/leave") => answer(leave(&name, &pid, &user)),
@@ -626,6 +739,11 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
             Ok(body) => answer(report(&name, &pid, &user, &body)),
             Err(refused) => refused,
         },
+        (Method::Post, "/api/session/chat") => match read_body(cx.req, 16 << 10) {
+            Ok(body) => answer(chat(&name, &pid, &user, &body)),
+            Err(refused) => refused,
+        },
+        (_, "/api/session/look") => super::look::route(cx, &name),
         (Method::Get, "/api/session/snapshot") => snapshot_get(&name),
         (Method::Put, "/api/session/snapshot") => {
             let seq = cx.query.number::<u64>("seq").unwrap_or(0);
@@ -655,7 +773,7 @@ fn status(name: &str) -> Result<serde_json::Value, Refused> {
     Ok(v)
 }
 
-fn join(name: &str, by: &str, user: &str) -> Result<serde_json::Value, Refused> {
+fn join(name: &str, by: &str, user: &str, kind: Kind) -> Result<serde_json::Value, Refused> {
     if super::canvases::canvas_exists(name) {
         return Err(refused(400, "a canvas can't be shared live (only a single area can)"));
     }
@@ -667,11 +785,11 @@ fn join(name: &str, by: &str, user: &str) -> Result<serde_json::Value, Refused> 
     let mut st = s.lock();
     st.sweep();
     let base = st.saved_seq;
-    st.enter(&pid, by, user, base)?;
+    st.enter(&pid, by, user, kind, base)?;
     s.wake.notify_all();
     Ok(serde_json::json!({
-        "pid": pid, "by": by, "session": st.id, "head": st.head, "saved": st.saved_seq, "version": st.version,
-        "presence": st.presence(),
+        "pid": pid, "by": by, "kind": kind.as_str(), "session": st.id, "head": st.head, "saved": st.saved_seq,
+        "version": st.version, "presence": st.presence(), "chat": st.chat_history(),
     }))
 }
 
@@ -718,6 +836,18 @@ fn command(name: &str, pid: &str, user: &str, body: &[u8]) -> Result<serde_json:
     let (seq, duplicate) = st.append(pid, &b.op, &cmd, b.if_last, |e| s.persist(e))?;
     s.wake.notify_all();
     Ok(serde_json::json!({ "seq": seq, "duplicate": duplicate }))
+}
+
+fn chat(name: &str, pid: &str, user: &str, body: &[u8]) -> Result<serde_json::Value, Refused> {
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| refused(400, "a chat message is { text }"))?;
+    let text = v["text"].as_str().ok_or_else(|| refused(400, "a chat message is { text }"))?;
+    let s =
+        find(name, false)?.ok_or_else(|| Refused(409, serde_json::json!({ "error": "no live session on this area", "rejoin": true })))?;
+    let mut st = s.lock();
+    st.member(pid, user)?;
+    let no = st.say(pid, text)?;
+    s.wake.notify_all();
+    Ok(serde_json::json!({ "no": no }))
 }
 
 fn report(name: &str, pid: &str, user: &str, body: &[u8]) -> Result<serde_json::Value, Refused> {
@@ -830,12 +960,13 @@ pub(super) fn events(cx: &mut Ask<'_>) -> Reply {
     let after = cx.query.number::<u64>("after").unwrap_or(0);
     let fresh = cx.query.one("fresh");
     let by = if crate::workspace::team() { cx.me.name.clone() } else { clean_name(&cx.query.text("name")) };
+    let kind = Kind::of(cx.query.get("kind").as_deref());
     let user = cx.me.user.clone();
     {
         let mut st = s.lock();
         st.sweep();
         // (After a restart nobody is in the session: an editor coming back takes its place again.)
-        if let Err(Refused(status, body)) = st.enter(&pid, &by, &user, after) {
+        if let Err(Refused(status, body)) = st.enter(&pid, &by, &user, kind, after) {
             return json_response(status, &body).into();
         }
         if STREAMS.fetch_add(1, Ordering::SeqCst) >= STREAMS_MAX {
@@ -906,7 +1037,7 @@ impl EventStream {
         head.push_str("\r\n");
         w.write_all(head.as_bytes())?;
         let s = &self.session;
-        let (mut sent, mut note_no) = (self.after, 0);
+        let (mut sent, mut note_no, mut chat_no) = (self.after, 0, 0);
         let mut first = true;
         loop {
             let mut out = String::new();
@@ -941,6 +1072,8 @@ impl EventStream {
                         let mut hello =
                             serde_json::json!({ "session": st.id, "head": st.head, "saved": st.saved_seq, "version": st.version });
                         hello["presence"] = st.presence();
+                        hello["chat"] = st.chat_history().into();
+                        chat_no = st.chat_no;
                         event(&mut out, "hello", &hello);
                     }
                     if let Some(why) = &st.ended {
@@ -990,6 +1123,11 @@ impl EventStream {
                     if presence {
                         event(&mut out, "presence", &st.presence());
                     }
+                    let said = chat_no;
+                    for c in st.chat.iter().filter(|c| c.no > said) {
+                        event(&mut out, "chat", &c.json());
+                        chat_no = c.no;
+                    }
                     if !out.is_empty() {
                         break;
                     }
@@ -1027,8 +1165,8 @@ mod tests {
 
     fn session() -> State {
         let mut st = State::new("s1".into(), "v0".into());
-        st.enter("pa", "Ann", "local", 0).unwrap();
-        st.enter("pb", "Bob", "local", 0).unwrap();
+        st.enter("pa", "Ann", "local", Kind::Human, 0).unwrap();
+        st.enter("pb", "Bob", "local", Kind::Human, 0).unwrap();
         st
     }
 
@@ -1099,11 +1237,11 @@ mod tests {
     fn participants_are_bounded_and_belong_to_who_joined() {
         let mut st = State::new("s".into(), "v".into());
         for k in 0..PARTICIPANTS_MAX {
-            st.enter(&format!("p{k}"), "x", "local", 0).unwrap();
+            st.enter(&format!("p{k}"), "x", "local", Kind::Human, 0).unwrap();
         }
-        assert!(matches!(st.enter("one-more", "x", "local", 0), Err(Refused(503, _))));
-        assert!(st.enter("p0", "x", "local", 0).is_ok(), "already in");
-        assert!(matches!(st.enter("p0", "x", "mallory", 0), Err(Refused(403, _))));
+        assert!(matches!(st.enter("one-more", "x", "local", Kind::Human, 0), Err(Refused(503, _))));
+        assert!(st.enter("p0", "x", "local", Kind::Human, 0).is_ok(), "already in");
+        assert!(matches!(st.enter("p0", "x", "mallory", Kind::Human, 0), Err(Refused(403, _))));
         assert!(matches!(st.member("p1", "mallory"), Err(Refused(403, _))));
         assert!(matches!(st.member("nobody", "local"), Err(Refused(409, ref b)) if b["rejoin"] == true));
     }
@@ -1153,8 +1291,8 @@ mod tests {
     fn the_floor_is_where_every_participants_undo_history_reaches_back_to() {
         let mut st = State::new("s".into(), "v".into());
         st.head = 9;
-        st.enter("pa", "Ann", "local", 2).unwrap();
-        st.enter("pb", "Bob", "local", 7).unwrap();
+        st.enter("pa", "Ann", "local", Kind::Human, 2).unwrap();
+        st.enter("pb", "Bob", "local", Kind::Human, 7).unwrap();
         assert_eq!(st.floor(), 7, "Bob has no undo step for 3 to 7");
         st.leave("pb");
         assert_eq!(st.floor(), 2);
@@ -1218,6 +1356,63 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "the stale log is kept beside");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chat_is_numbered_in_order_and_says_who_from_their_place_in_the_session() {
+        let mut st = session();
+        st.enter("pc", "Claude", "local", Kind::Agent, 0).unwrap();
+        let a = st.say("pa", "  raise a hill?  ").unwrap();
+        let c = st.say("pc", "on it").unwrap();
+        assert!(c == a + 1, "{a} then {c}");
+        let h = st.chat_history();
+        assert_eq!(
+            (h[0]["by"].as_str(), h[0]["kind"].as_str(), h[0]["text"].as_str()),
+            (Some("Ann"), Some("human"), Some("raise a hill?"))
+        );
+        assert_eq!((h[1]["by"].as_str(), h[1]["kind"].as_str(), h[1]["pid"].as_str()), (Some("Claude"), Some("agent"), Some("pc")));
+        // The presence says which participant is an AI.
+        let p = st.presence();
+        assert_eq!(p["participants"][2]["kind"], "agent");
+        assert_eq!(p["participants"][0]["kind"], "human");
+        // Never part of the log, so never of the area, its fingerprint or undo.
+        assert_eq!((st.head, st.log.len()), (0, 0));
+    }
+
+    #[test]
+    fn chat_is_bounded_plain_text_from_someone_in_the_session() {
+        let mut st = session();
+        assert!(matches!(st.say("pa", " \n\t "), Err(Refused(400, _))), "empty");
+        assert!(matches!(st.say("pa", &"x".repeat(CHAT_CHARS + 1)), Err(Refused(400, _))), "too long");
+        assert!(st.say("pa", &"é".repeat(CHAT_CHARS)).is_ok(), "characters, not bytes");
+        assert!(matches!(st.say("nobody", "hi"), Err(Refused(409, _))));
+        st.say("pb", "a\u{7}b\nc").unwrap();
+        assert_eq!(st.chat.back().unwrap().text, "ab\nc", "control characters dropped, line breaks kept");
+        // A burst is bounded per participant; the others can still talk.
+        for k in 0..CHAT_BURST - 1 {
+            st.say("pb", &format!("m{k}")).unwrap();
+        }
+        assert!(matches!(st.say("pb", "one more"), Err(Refused(429, _))));
+        assert!(st.say("pa", "still me").is_ok());
+        st.participants.iter_mut().find(|p| p.pid == "pb").unwrap().said.iter_mut().for_each(|t| *t -= CHAT_WINDOW);
+        assert!(st.say("pb", "later").is_ok(), "after the window");
+    }
+
+    #[test]
+    fn the_hello_carries_the_last_messages_and_the_session_keeps_a_bounded_history() {
+        let mut st = session();
+        for k in 0..CHAT_KEEP + 7 {
+            let pid = if k % 2 == 0 { "pa" } else { "pb" };
+            st.participants.iter_mut().for_each(|p| p.said.clear());
+            st.say(pid, &format!("m{k}")).unwrap();
+        }
+        assert_eq!(st.chat.len(), CHAT_KEEP);
+        let h = st.chat_history();
+        assert_eq!(h.len(), CHAT_HELLO);
+        assert_eq!(h[0]["text"], format!("m{}", CHAT_KEEP + 7 - CHAT_HELLO));
+        assert_eq!(h[CHAT_HELLO - 1]["text"], format!("m{}", CHAT_KEEP + 6));
+        let nos: Vec<u64> = h.iter().map(|m| m["no"].as_u64().unwrap()).collect();
+        assert!(nos.windows(2).all(|w| w[1] == w[0] + 1), "oldest first, in order");
     }
 
     #[test]

@@ -1,10 +1,11 @@
 # Design: shared editing
 
-Status: step 4 built (an undo of one's own per person, whatever others changed since). Written 2026-11-30. Step 1, every map
-change as a plain-JSON command applied by one function, is landscaper-web's `js/commands.js` (its pull request 209); step 2
-is the ordered command log, pushed live, saved through the area's own save; step 3 is invites on a team server (other
-signed-in team users join an area's session in its owner's workspace). Later steps: a guest link for your own machine
-(below), and AI participants through MCP.
+Status: step 5 built (AI participants through MCP, and the session's chat). Written 2026-11-30, step 5 2026-12-01. Step 1,
+every map change as a plain-JSON command applied by one function, is landscaper-web's `js/commands.js` (its pull request 209);
+step 2 is the ordered command log, pushed live, saved through the area's own save; step 3 is invites on a team server (other
+signed-in team users join an area's session in its owner's workspace); step 4 an undo of one's own per person; step 5 an AI
+that joins as a participant (below). Next: tokens for AIs on a team server, and a guest link for your own machine (both
+below, not built).
 
 Several editors open one area and change it at once; each sees the others' changes as they are made. The engine (this
 repository, `src/serve/session.rs`) keeps one ordered log of the area's commands and pushes it to every editor; it never runs a
@@ -49,14 +50,17 @@ the session sees them (see "Invites" below).
 
 | Request | Body | Answer |
 |---|---|---|
-| `POST /api/session/join?area=` | `{ name }` (your own machine; a team server uses the sign-in name) | `{ pid, session, head, saved, version, presence }` |
+| `POST /api/session/join?area=` | `{ name, kind? }` (the name on your own machine; a team server uses the sign-in name) | `{ pid, session, head, saved, version, presence, chat }` |
 | `POST /api/session/leave?area=&pid=` | | `{ left }` |
 | `POST /api/session/command?area=&pid=` | `{ op, cmd, if_last? }` | `{ seq, duplicate }` |
-| `GET /api/session/events?area=&pid=&session=&after=&name=` (`&fresh=1`) | | Server-Sent Events |
+| `GET /api/session/events?area=&pid=&session=&after=&name=` (`&kind=`, `&fresh=1`) | | Server-Sent Events |
 | `POST /api/session/report?area=&pid=` | `{ seq, fingerprint }` | `{ upload, resync, saved }` |
 | `GET /api/session/snapshot?area=` | | the area as saved; `X-Landscaper-Seq`, `X-Landscaper-Version`, `X-Landscaper-Session` |
 | `PUT /api/session/snapshot?area=&pid=&seq=&fingerprint=` | the area's JSON | `{ saved, version, unsaved }` |
 | `GET /api/session?area=` | | `{ active, participants, unsaved }` |
+| `POST /api/session/chat?area=&pid=` | `{ text }` | `{ no }` |
+| `POST /api/session/look?area=&pid=&view=` | the area as a save holds it | `{ job, running, eta_s }` (202), or the picture (200) |
+| `GET /api/session/look?area=&job=` | | `{ job, running, step, elapsed_s, eta_s, error?, result? }` |
 
 `op` is the editor's own id for a command (1 to 64 letters, digits, `-_.:`); a command sent again with the same `op` (its answer
 was lost) gets its first `seq` back, `duplicate: true`, and is not logged twice. The engine checks a command's shape and size
@@ -67,9 +71,10 @@ The stream's events, each one line of JSON:
 
 | Event | Data |
 |---|---|
-| `hello` | `{ session, head, saved, version, presence }`, first |
+| `hello` | `{ session, head, saved, version, presence, chat }`, first: `chat` the last 50 messages |
 | `command` (with `id: seq`) | `{ seq, by, pid, op, cmd }` |
-| `presence` | `{ participants: [{ pid, by, base }], floor }` |
+| `presence` | `{ participants: [{ pid, by, kind, base }], floor }` |
+| `chat` | `{ no, at, pid, by, kind, text }` |
 | `saved` | `{ seq, version, fingerprint }` |
 | `resync` | `{ why }`: this editor differs from the save |
 | `reload` | `{ why }`, then the stream ends: the editor is too far behind, ahead of the log, or the session it knew is gone |
@@ -80,6 +85,68 @@ The stream's events, each one line of JSON:
 command twice. The engine keeps 512 commands before the last save for that; an editor further behind is told to reload. A
 session dropped and opened again has a new id (`session`), so an editor that knew the old one reloads instead of reading another
 log's numbers.
+
+## Chat
+
+The session has a chat on the same stream: `POST /api/session/chat` with `{ text }`, and a `chat` event to every stream,
+the sender's too. It is the session's alone, apart from the map:
+
+- **Never in the log,** so never in the area, its saves, its fingerprint or anyone's undo; nor on disk: a restart of the
+  engine starts the chat afresh.
+- **Who said it** comes from the sender's place in the session (`by` and `kind`), never from the message: on a team server the
+  sign-in name, as for commands.
+- **Bounded:** plain text, trimmed, control characters dropped but line breaks and tabs, 1 to 2,000 characters (16 KB a
+  request); 10 messages in 10 s a participant (429 past that); the last 200 kept, the last 50 sent in each hello and join.
+- **Numbered** in the order the engine took them (`no`), from the session's start in Unix milliseconds, so a session read
+  back after a restart never gives a number twice and an editor that reconnects drops what it has had (`share.js` `heard`).
+
+## AI participants
+
+An AI joins a session through MCP (the Model Context Protocol), as a participant like any editor. The MCP server is
+landscaper-web's `mcp/`, built on the official SDK (`@modelcontextprotocol/sdk`, its versions pinned and locked), over
+standard input and output: the user's own AI client starts it ([the handbook](handbook/mcp.md)). The Landscaper runs no model
+and uses no hosted framework.
+
+- **A full participant.** The server loads the editor's own modules in Node (`area.js`, `commands.js`, `edits.js`, `share.js`
+  and what they import, through the page's import map) and joins with a `Share` of its own, `kind: "agent"`: the same join,
+  snapshot, events, ordering, rebase and undo as a browser tab, through a transport of its own over one HTTP helper
+  (`mcp/engine.js`, the `X-Landscaper` header as `api()` sends it). So it keeps its own copy of the area, answers questions
+  about the map from it, and its edits are commands through `applyCommand`, like everyone's.
+- **Marked as an AI.** `kind` is the join's (`human` when not given) and goes with the participant into presence and its chat
+  messages; the editors show its name with `(AI)`. An event stream opened again after a restart says its kind too (`&kind=`).
+- **Its tools** (`mcp/tools.js`): each one's input is one zod shape, both the schema its client sees and the check made before
+  anything is built, so the two can't disagree; places are absolute metres east and north; every edit answers `{ changed, seq,
+  error }` and a short summary. Everything is bounded: 2,000 points a stroke, a brush of 0.5 to 50 m, 500 records an edit,
+  2,000 characters a chat message, a map picture of 1,024 pixels a side.
+- **Seeing the map, two ways.** `view_map` is drawn by the server from its copy in milliseconds: each sample's texture colour
+  (the mean of its swatch), shaded by the slope, water by depth, chasms, objects and things as marks, a grid in metres; PNG
+  written with `node:zlib`. `look_in_game` is the game's own drawing, by nwn-bake: `POST /api/session/look` with the AI's copy
+  as a save holds it (8 MB at most, as a save) starts a job that takes its turn with the other heavy jobs; the engine exports
+  that copy into a scratch folder in the system's temporary folder (`workspace::with_scratch` moves this thread's exports and
+  NWN user folder there; the shared texture hak and the imports are lent by a link, never written), with the paint baked into
+  the tiles at 256 px (nwn-bake draws a tile's own picture, not the blended ground's shader), then draws one view, straight
+  down or from a corner at 30°, about 1,536 px on its long side, with its manifest (`matrix`: game metres to pixels). The
+  engine keeps the last 8 pictures by the area's bytes and the view, and a second view of the same area reuses its export. It
+  refuses without the game's files (503, `no_game`), and refuses invitees, who can't export either. Measured on a 6-core VM, a
+  4 by 4 tile area: 9 to 48 s for the first view, 2 to 4 s for another, at once from the cache.
+
+### Next: AIs on a team server
+
+On a team server every request comes through the sign-in proxy (Authentik's forward auth), which an MCP process can't get
+through: it has no browser to sign in with. The plan, not built:
+
+- **A personal token for AIs,** made in the editor (File, AI access…) by a signed-in user: 32 random bytes shown once, kept
+  hashed in the data folder beside `invites.json`, with its owner, a name, an end, and a revoked mark. It is scoped like an
+  invite: to the areas named (or all of the owner's), and to the session's routes and the reads an editor makes of those
+  areas; never export, publish, save, delete, scripts, blueprints or uploads.
+- **Sent as `Authorization: Bearer <token>`** by the MCP server (`LANDSCAPER_TOKEN`). The engine checks it in one place, as it
+  checks an invite (`serve/invites.rs`), before the request reaches a route, and the participant joins as the token's owner
+  with `kind: "agent"`; its name is the token's, marked as an AI.
+- **The proxy needs a rule for it:** Authentik's forward auth would send such a request to its sign-in page. The outpost's
+  provider needs an exception for requests with an `Authorization: Bearer` header to `/api/session*` and the area reads (an
+  unauthenticated path rule), leaving them to the engine's own check; the engine must then never trust the proxy's identity
+  headers on a request that carries a token.
+- **Revoking** marks the token and takes its participants out of their sessions at once, as a revoked invite does.
 
 ## Threads
 
@@ -213,6 +280,6 @@ someone else in means a second way to say who is asking, scoped to one session. 
 - **The engine refuses a command** (its shape, its size): the editor takes it back alone and says so.
 - **Too many unsaved changes:** past 20,000 commands or 64 MB since the last save, a command is refused (503, `full`) until a
   save; the editor tries again.
-- **Bounds:** 16 participants a session, 64 sessions and 128 streams an engine, 2 MB a command.
+- **Bounds:** 16 participants a session, 64 sessions and 128 streams an engine, 2 MB a command; chat as above.
 - **A canvas** can't be shared: its blocks save separately, and a command doesn't say which.
 - **The browser build** (`landscaper wasi-request`) answers one request per run and has no sessions.

@@ -34,6 +34,27 @@ thread_local! {
     static ACTING: RefCell<Option<(String, bool)>> = const { RefCell::new(None) };
     /// Whose workspace an invitee is working in (serve/invites.rs), when the request is one of theirs.
     static GUEST: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// A scratch folder this thread's export goes into instead of the workspace's exports and the user's game folder
+    /// ([`with_scratch`]).
+    static SCRATCH: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with this thread's exports (`exports/`) and NWN user folder (`hak/`, `modules/`) in `dir` instead: an export made
+/// only to be looked at (serve/look.rs) leaves the builder's own exports, haks and modules as they are.
+pub fn with_scratch<T>(dir: &Path, f: impl FnOnce() -> T) -> T {
+    struct Back;
+    impl Drop for Back {
+        fn drop(&mut self) {
+            SCRATCH.with(|s| *s.borrow_mut() = None);
+        }
+    }
+    SCRATCH.with(|s| *s.borrow_mut() = Some(dir.to_path_buf()));
+    let _back = Back;
+    f()
+}
+
+fn scratch() -> Option<PathBuf> {
+    SCRATCH.with(|s| s.borrow().clone())
 }
 
 /// Turns team mode on (once, at start).
@@ -155,6 +176,9 @@ fn scrubbed(text: &str, places: Vec<(String, &str)>) -> String {
 
 /// Exports and imports (`<name>.json`, `<name>.import/`, ...).
 pub fn exports_dir() -> PathBuf {
+    if let Some(d) = scratch() {
+        return d.join("exports");
+    }
     root().join("exports")
 }
 
@@ -178,6 +202,9 @@ pub fn deleted_dir() -> PathBuf {
 /// machine: the game's (`--user`, else as the game finds it). A team server: this workspace's own, so one
 /// person's haks and modules never mix with another's or the game's.
 pub fn nwn_user_dir() -> Option<PathBuf> {
+    if let Some(d) = scratch() {
+        return Some(d.join("nwn"));
+    }
     if team() {
         let d = root().join("nwn");
         let _ = std::fs::create_dir_all(d.join("hak"));

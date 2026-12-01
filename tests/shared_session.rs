@@ -451,3 +451,69 @@ fn everything_is_bounded_and_refused_clearly() {
         s.post(&format!("/api/session/command?area=cave&pid={pa}"), &json!({ "op": "u", "cmd": { "type": "undo" }, "if_last": 0 }));
     assert_eq!((st, v["head"].as_u64()), (409, Some(1)), "{v}");
 }
+
+#[test]
+fn an_ai_joins_as_an_agent_and_everyone_chats_on_the_stream() {
+    let s = Server::start("chat");
+    assert_eq!(s.save("cave", ""), 200);
+    let a = s.join("cave", "Ann");
+    let (st, c) = s.post("/api/session/join?area=cave", &json!({ "name": "Claude", "kind": "agent" }));
+    assert_eq!((st, c["kind"].as_str()), (200, Some("agent")), "{c}");
+    let (pa, pc) = (a["pid"].as_str().unwrap(), c["pid"].as_str().unwrap());
+    let kinds: Vec<(String, String)> = c["presence"]["participants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["by"].as_str().unwrap().to_string(), p["kind"].as_str().unwrap().to_string()))
+        .collect();
+    assert_eq!(kinds, [("Ann".into(), "human".into()), ("Claude".into(), "agent".into())]);
+    // Ann says something before the AI's stream opens: its hello carries it.
+    let (st, v) =
+        s.post(&format!("/api/session/chat?area=cave&pid={pa}"), &json!({ "text": "raise a hill near the middle?", "by": "Mallory" }));
+    assert_eq!(st, 200, "{v}");
+    let mut ec = s.events(&format!("area=cave&pid={pc}&after=0&name=Claude&kind=agent"));
+    let hello = ec.next_named("hello", SEC).unwrap();
+    let said = &hello["chat"][0];
+    assert_eq!((said["by"].as_str(), said["kind"].as_str()), (Some("Ann"), Some("human")), "the sender is who joined: {hello}");
+    assert_eq!(said["text"], "raise a hill near the middle?");
+    // Then live, in order, the AI's marked as one; never in the command log.
+    let mut ea = s.events(&format!("area=cave&pid={pa}&after=0&name=Ann"));
+    assert!(ea.next_named("hello", SEC).is_some());
+    for text in ["on it", "done: a 6 m hill at 80, 80"] {
+        assert_eq!(s.post(&format!("/api/session/chat?area=cave&pid={pc}"), &json!({ "text": text })).0, 200);
+    }
+    let one = ea.next_named("chat", SEC).unwrap();
+    let two = ea.next_named("chat", SEC).unwrap();
+    assert_eq!((one["text"].as_str(), one["kind"].as_str(), one["by"].as_str()), (Some("on it"), Some("agent"), Some("Claude")));
+    assert_eq!(two["no"].as_u64().unwrap(), one["no"].as_u64().unwrap() + 1);
+    let (_, _, raw) = s.send("GET", "/api/session?area=cave", b"");
+    assert!(raw.contains("\"unsaved\":0"), "chat is no change to the area: {raw}");
+    // Bounded, and only from someone in the session.
+    assert_eq!(s.post(&format!("/api/session/chat?area=cave&pid={pa}"), &json!({ "text": "x".repeat(2001) })).0, 400);
+    assert_eq!(s.post(&format!("/api/session/chat?area=cave&pid={pa}"), &json!({ "text": "" })).0, 400);
+    assert_eq!(s.post("/api/session/chat?area=cave&pid=p0000000000000000", &json!({ "text": "hi" })).0, 409);
+    let (st, _, _) = s.send("POST", &format!("/api/session/chat?area=cave&pid={pa}"), &vec![b'x'; 32 << 10]);
+    assert_eq!(st, 413);
+}
+
+#[test]
+fn looking_in_game_needs_a_participant_the_games_files_and_a_bounded_area() {
+    let s = Server::start("look");
+    assert_eq!(s.save("cave", ""), 200);
+    let c = s.join("cave", "Claude");
+    let pc = c["pid"].as_str().unwrap();
+    let area = br#"{"name":"cave","tiles":3,"heights":"AAAA"}"#;
+    // Not in the session: refused before anything else.
+    let (st, _, _) = s.send("POST", "/api/session/look?area=cave&pid=p0000000000000000&view=top", area);
+    assert_eq!(st, 409);
+    // This server has no game install: refused, saying so.
+    let (st, _, body) = s.send("POST", &format!("/api/session/look?area=cave&pid={pc}&view=top"), area);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((st, v["no_game"].as_bool()), (503, Some(true)), "{v}");
+    assert!(v["error"].as_str().unwrap().contains("game"), "{v}");
+    // A view there isn't, an area bigger than a save may be.
+    assert_eq!(s.send("POST", &format!("/api/session/look?area=cave&pid={pc}&view=up"), area).0, 400);
+    assert_eq!(s.send("POST", &format!("/api/session/look?area=cave&pid={pc}&view=top"), &vec![b' '; 9 << 20]).0, 413);
+    // A job that isn't there.
+    assert_eq!(s.send("GET", "/api/session/look?area=cave&job=7", b"").0, 404);
+}
