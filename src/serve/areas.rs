@@ -27,6 +27,9 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
                 Err(refused) => return Some(refused),
             };
             let base = query.nonempty("base");
+            if super::session::busy(&name) {
+                return Some(live(&name));
+            }
             match save_area(&name, &body, query.one("new"), query.one("replace"), base.as_deref()) {
                 Ok((at, version)) => json_response(200, &serde_json::json!({ "saved": at, "version": version })),
                 Err(e) if e.downcast_ref::<crate::quota::Full>().is_some() => fail(413, &e),
@@ -36,6 +39,9 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
         // Deleting an area (see `delete_area`); a heavy job's turn, so no export or import of it is under way meanwhile.
         (Method::Delete, "/api/area") => {
             let name = query.text("name");
+            if area_name_ok(&name) && super::session::busy(&name) {
+                return Some(live(&name));
+            }
             let deleted = {
                 let _job = super::job();
                 delete_area(&name, query.nonempty("base").as_deref())
@@ -92,6 +98,15 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
         },
         _ => return None,
     })
+}
+
+/// The 409 that refuses a save or delete of area `name` while a live session edits it (`serve/session.rs`): it saves through
+/// the session, and a save past it would lose the session's changes, or they it.
+fn live(name: &str) -> Answer {
+    json_response(
+        409,
+        &serde_json::json!({ "error": format!("{name} is being edited live: join its live session (Share live) to change it"), "live": true }),
+    )
 }
 
 /// A builder turned away from an area: what the activity log records as `denied`, and the import route tells the admins about.
@@ -250,7 +265,7 @@ impl std::error::Error for InUse {}
 /// bytes changes nothing anyone could lose.
 /// The area saved at `path` (`name`'s), or None when there is none. An error when it is there but can't be read: taken as
 /// none, the save would replace it with no copy kept, past the check that the editor holds its latest version.
-fn saved_copy(path: &std::path::Path, name: &str) -> Result<Option<Vec<u8>>> {
+pub(super) fn saved_copy(path: &std::path::Path, name: &str) -> Result<Option<Vec<u8>>> {
     match crate::atomic::read(path) {
         Ok(d) => Ok(Some(d)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -302,7 +317,7 @@ pub(super) fn area_lock(path: &std::path::Path) -> std::sync::Arc<std::sync::Mut
 ///   area (`new`, or another `created`) that replaces one removes that one's underlay (`underlay.rs`).
 ///
 /// Returns when it was saved (Unix seconds) and its new [`version`].
-fn save_area(name: &str, body: &[u8], new: bool, replace: bool, base: Option<&str>) -> Result<(u64, String)> {
+pub(super) fn save_area(name: &str, body: &[u8], new: bool, replace: bool, base: Option<&str>) -> Result<(u64, String)> {
     anyhow::ensure!(area_name_ok(name), "bad area name {name:?}");
     guard_new_name(name)?;
     let v: serde_json::Value = serde_json::from_slice(body).context("the area isn't JSON")?;
@@ -590,7 +605,7 @@ fn list_areas() -> serde_json::Value {
 
 /// An area as the editor keeps one (Area.toJSON), as JSON: its saved working copy as it was saved, else its last export (header,
 /// heights and paint in base64). With the working copy's [`version`] ([`NO_COPY`] for an export).
-fn load_area(name: &str) -> Result<(Vec<u8>, String)> {
+pub(super) fn load_area(name: &str) -> Result<(Vec<u8>, String)> {
     use base64::Engine;
     anyhow::ensure!(area_name_ok(name), "bad area name");
     // The editor's working copy (sent as it is, once it is known to be JSON), else the last export.

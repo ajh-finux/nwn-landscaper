@@ -22,6 +22,7 @@ mod previews;
 mod query;
 mod scripts;
 mod service;
+mod session;
 mod skies;
 mod team;
 mod underlay;
@@ -224,8 +225,23 @@ pub fn serve(bind: &str, port: u16, web: &Path, reload_on_rebuild: bool) -> Resu
     // it started, it runs the new one in its place (same arguments). A stale server once hid a feature for a day.
     let exe = std::env::current_exe().ok().filter(|_| reload_on_rebuild);
     let built = exe.as_ref().and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
-    // On your own machine requests are answered one at a time, in order.
+    // On your own machine requests are answered one at a time, in order; a live session's (`serve/session.rs`) on a thread of
+    // their own, also in order, so a path check or an export in one editor doesn't hold up everyone's edits.
+    let live = {
+        let (tx, rx) = std::sync::mpsc::channel::<tiny_http::Request>();
+        let (web, gate) = (web.to_path_buf(), gate.clone());
+        std::thread::Builder::new().name("live-sessions".into()).spawn(move || {
+            for req in rx {
+                guarded(req, |r| answer(r, &web, &gate));
+            }
+        })?;
+        tx
+    };
     while let Ok(req) = server.recv() {
+        if req.url().starts_with("/api/session") {
+            let _ = live.send(req);
+            continue;
+        }
         guarded(req, |r| answer(r, web, &gate));
         if let (Some(exe), Some(built)) = (&exe, built)
             && std::fs::metadata(exe).and_then(|m| m.modified()).is_ok_and(|now| now != built)
@@ -355,6 +371,8 @@ fn answer_raw(raw: &[u8], web: &Path) -> Result<Vec<u8>> {
     match answer(&mut req, web, &gate) {
         Reply::Data(a) => a.raw_print(&mut out, v10, &[], false, None)?,
         Reply::Stream(s) => s.raw_print(&mut out, v10, &[], false, None)?,
+        // (One answer per run: the page has no live sessions.)
+        Reply::Events(_) => refuse(501, "live sessions need the engine running on its own").raw_print(&mut out, v10, &[], false, None)?,
     }
     Ok(out)
 }
@@ -362,10 +380,12 @@ fn answer_raw(raw: &[u8], web: &Path) -> Result<Vec<u8>> {
 /// What every route answers with.
 type Answer = Response<std::io::Cursor<Vec<u8>>>;
 
-/// An answer as it is sent: in memory, or streamed (a hak for the service routes, which can be 80 MB).
+/// An answer as it is sent: in memory, streamed (a hak for the service routes, which can be 80 MB), or a live session's events,
+/// sent on a thread of their own for as long as the editor listens (`serve/session.rs`).
 enum Reply {
     Data(Answer),
     Stream(tiny_http::ResponseBox),
+    Events(session::EventStream),
 }
 
 impl From<Answer> for Reply {
@@ -379,6 +399,7 @@ impl Reply {
         match self {
             Reply::Data(a) => a.status_code().0,
             Reply::Stream(s) => s.status_code().0,
+            Reply::Events(_) => 200,
         }
     }
 
@@ -386,6 +407,7 @@ impl Reply {
         match self {
             Reply::Data(a) => Reply::Data(headers.into_iter().fold(a, Response::with_header)),
             Reply::Stream(s) => Reply::Stream(headers.into_iter().fold(s, Response::with_header)),
+            Reply::Events(e) => Reply::Events(e.with_headers(headers)),
         }
     }
 }
@@ -420,6 +442,10 @@ fn guarded<R: Into<Reply>>(mut req: tiny_http::Request, make: impl FnOnce(&mut t
     let _ = match response {
         Reply::Data(a) => req.respond(a),
         Reply::Stream(s) => req.respond(s),
+        Reply::Events(e) => {
+            e.spawn(req);
+            Ok(())
+        }
     };
 }
 
@@ -590,8 +616,9 @@ struct Ask<'a> {
 
 /// The API's areas, asked in turn: each answers the requests that are its own and returns `None` for the rest. No two
 /// match the same request; anything left is a file of the editor (GET) or refused with 405.
-const ROUTES: [fn(&mut Ask<'_>) -> Option<Answer>; 14] = [
+const ROUTES: [fn(&mut Ask<'_>) -> Option<Answer>; 15] = [
     team::route,
+    session::route,
     app::route,
     haks::route,
     packs::route,
@@ -611,7 +638,7 @@ const ROUTES: [fn(&mut Ask<'_>) -> Option<Answer>; 14] = [
 /// ([`security_headers`]).
 fn answer(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Reply {
     // (The service routes go before the gate: it guards against browsers, which can't send the service key.)
-    let made = service::route(req).unwrap_or_else(|| answer_request(req, web, gate).into());
+    let made = service::route(req).unwrap_or_else(|| answer_request(req, web, gate));
     made.with_headers(security_headers(&page_policy(web)))
 }
 
@@ -692,7 +719,7 @@ fn read_only_allows(method: &Method, path: &str) -> bool {
 }
 
 /// [`answer`] without the security headers.
-fn answer_request(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Answer {
+fn answer_request(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Reply {
     let url = req.url().to_string();
     if crate::config::setting_os("LANDSCAPER_LOG").is_some() {
         let ua = req.headers().iter().find(|h| h.field.equiv("User-Agent")).map_or_default(|h| h.value.to_string());
@@ -702,7 +729,7 @@ fn answer_request(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Answ
     // The container's own health check (from inside it only): no sign-in, no log.
     // `X-Landscaper` tells a second double-click that this is the Landscaper and not another program on the port.
     if path == "/healthz" && req.remote_addr().is_some_and(|a| a.ip().is_loopback()) {
-        return Response::from_string("ok").with_header(response_header("X-Landscaper", env!("CARGO_PKG_VERSION")));
+        return Response::from_string("ok").with_header(response_header("X-Landscaper", env!("CARGO_PKG_VERSION"))).into();
     }
     let headers: Vec<(String, String)> =
         req.headers().iter().map(|h| (h.field.as_str().as_str().to_ascii_lowercase(), h.value.to_string())).collect();
@@ -718,7 +745,7 @@ fn answer_request(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Answ
     if let Some(why) = gate.refuse(req.method(), path, &header) {
         crate::audit::log_refused(None, 403, why);
         // JSON like every other refusal, so the editor shows the reason (an editor too old for this engine is refused here).
-        return refuse(403, why);
+        return refuse(403, why).into();
     }
     // Who is asking (the sign-in proxy's headers, in team mode), and whose workspace this request works in: their own, or for an admin
     // reading, the one they chose to look at.
@@ -743,14 +770,14 @@ fn answer_request(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Answ
             {
                 let why = format!("{u}'s workspace is read-only here: nothing was changed");
                 crate::audit::log_refused(Some(&me.user), 403, &why);
-                return refuse(403, &why);
+                return refuse(403, &why).into();
             }
             let viewing = looking.filter(|_| *req.method() == Method::Get);
             (me, viewing)
         }
         Err((code, why)) => {
             crate::audit::log_refused(user_hint.as_deref(), code, why);
-            return json_response(code, &serde_json::json!({ "error": why }));
+            return json_response(code, &serde_json::json!({ "error": why })).into();
         }
     };
     crate::workspace::set_user(if crate::workspace::team() { Some(viewing.clone().unwrap_or_else(|| me.user.clone())) } else { None });
@@ -758,12 +785,15 @@ fn answer_request(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Answ
     crate::workspace::set_acting(&me.user, me.admin);
     let method = req.method().clone();
     let mut ask = Ask { req, method, path, query: Query::new(query), me, viewing };
+    if path == "/api/session/events" {
+        return session::events(&mut ask);
+    }
     for route in ROUTES {
         if let Some(answer) = route(&mut ask) {
-            return answer;
+            return answer.into();
         }
     }
-    files::route(&mut ask, web)
+    files::route(&mut ask, web).into()
 }
 
 #[cfg(test)]
