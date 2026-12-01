@@ -8,10 +8,10 @@ use std::fmt::Write as _;
 use mg_mdl::{Face, Mesh};
 
 use super::{
-    ENTRANCE_DARK, Grid, MAT_DEEP_WATER, MAT_GRASS, MAT_NONWALK, MAT_WATER, Mapping, Painter, RENDER_STEP, TILE, VOID_BELOW, WALKABLE_NZ,
-    WATER_METRES, Walk, aabb_body, baked_name, edge, entrance, entrance_rock, face_normal, grid, ground_blend, ground_normal, height,
-    minimap_name, mtr_name, normal_z, num, render_point, shadow_name, split, terrain_mesh, tile_level, tile_mtr, tile_name, tiles_x,
-    tiles_y, tileset_name, transition, trimesh, trimesh_full, trimesh_with,
+    ENTRANCE_DARK, Grid, MAT_DEEP_WATER, MAT_GRASS, MAT_NONWALK, MAT_WATER, Mapping, Painter, RENDER_STEP, SHALLOW, TILE, VOID_BELOW,
+    WALKABLE_NZ, WATER_METRES, Walk, aabb_body, baked_name, edge, entrance, entrance_rock, face_normal, grid, ground_blend, ground_normal,
+    height, minimap_name, mtr_name, normal_z, num, render_point, shadow_name, split, terrain_mesh, tile_level, tile_mtr, tile_name,
+    tiles_x, tiles_y, tileset_name, transition, trimesh, trimesh_full, trimesh_with,
 };
 use super::{mdl, object_shade, overhang, simplify};
 use crate::{ambience, heightmap, objects, paint, shared, triplanar};
@@ -578,11 +578,12 @@ fn water_cells(hm: &heightmap::Heightmap, tx: usize, ty: usize, base: f32) -> Op
     (!tris.is_empty()).then_some(Grid { verts, tris })
 }
 
-/// The walkmesh `w` of tile (tx, ty) with the surfaces the game gets: deep water where blocked ground is under water, wading water
-/// where walkable ground is, else the painted texture's (grass unpainted).
+/// The walkmesh `w` of tile (tx, ty) with the surfaces the game gets: deep water where blocked ground is under water (and walked
+/// deep water, when the area walks it), wading water where walkable ground is, else the painted texture's (grass unpainted).
 pub(super) fn surfaced(w: &Walk, tx: usize, ty: usize, painter: Option<&Painter>) -> Walk {
     let (ox, oy) = (tx as f32 * TILE + TILE / 2.0, ty as f32 * TILE + TILE / 2.0);
     let hm = heightmap::current();
+    let walk_deep = heightmap::walks_deep_water();
     let mut out = w.clone();
     for (f, m) in &mut out.faces {
         let c = f.map(|v| w.verts[v as usize]);
@@ -596,6 +597,8 @@ pub(super) fn surfaced(w: &Walk, tx: usize, ty: usize, painter: Option<&Painter>
         *m = match (*m == MAT_NONWALK, wet) {
             (true, true) => MAT_DEEP_WATER,
             (true, false) => MAT_NONWALK,
+            // (walked deep water keeps its surface, so a module's swimming tells it from the shallows)
+            (false, true) if walk_deep && heightmap::deep_water(x, y, SHALLOW) => MAT_DEEP_WATER,
             (false, true) => MAT_WATER,
             (false, false) => painter.map_or(MAT_GRASS, |p| p.textures[p.nearest(x, y) as usize].surface),
         };

@@ -59,6 +59,11 @@ pub const SWITCHES: &[(&str, &str, Effect)] = {
             X,
         ),
         (
+            "LS_WALK_DEEP_WATER",
+            "`1` or `0`: every area's deep water walked ground (still the deep-water surface), or closed, whatever the area chose (its Export dialog's deep water)",
+            X,
+        ),
+        (
             "LS_RDO",
             "`1` or `0`: every area's baked pictures encoded for a smaller download, or not, whatever the area chose (its Export dialog's smaller download)",
             X,

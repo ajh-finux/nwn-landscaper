@@ -292,6 +292,8 @@ pub struct Heightmap {
     pub serial: u64,
     /// Each sample's normal ([`Heightmap::sample_normal`]), the halo's included, made on first use.
     pub(crate) normals: std::sync::OnceLock<Vec<[f32; 3]>>,
+    /// Its export settings' [`walk_deep_water`](crate::export_settings::Settings::walk_deep_water), read on first use.
+    pub(crate) walk_deep: std::sync::OnceLock<bool>,
 }
 
 /// The most tiles a halo reaches beyond the area: the game client's scene covers 5 cells around an area, and edge scenery past
@@ -374,6 +376,15 @@ pub fn deep_water(x: f32, y: f32, shallow: f32) -> bool {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .is_some_and(|h| h.water_at(x, y).is_some_and(|l| l - h.at(x, y) > shallow))
+}
+
+/// Whether the loaded area's deep water is walked ground ([`crate::export_settings::Settings::walk_deep_water`]).
+pub fn walks_deep_water() -> bool {
+    CURRENT
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|h| *h.walk_deep.get_or_init(|| h.export_settings().walk_deep_water))
 }
 
 /// Reads the terrain `json_path` (see the module comment) and makes it the loaded one ([`current`]).
@@ -568,6 +579,7 @@ pub(crate) fn read(json_path: &Path) -> Result<Arc<Heightmap>> {
         tag_prefix,
         serial: SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         normals: Default::default(),
+        walk_deep: Default::default(),
         bridges: Vec::new(),
     };
     hm.bridges = bridges_of(&j["bridges"], |x, y| hm.at(x, y))?;
@@ -1415,6 +1427,7 @@ mod tests {
             halo: None,
             tag_prefix: String::new(),
             normals: Default::default(),
+            walk_deep: Default::default(),
             bridges: Vec::new(),
         };
         assert_eq!(hm.at(10.0, 0.0), 1.0);
@@ -1513,6 +1526,7 @@ mod tests {
             halo: None,
             tag_prefix: String::new(),
             normals: Default::default(),
+            walk_deep: Default::default(),
             bridges: Vec::new(),
         }
     }

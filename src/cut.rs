@@ -119,6 +119,8 @@ pub struct Ground {
     pub water: Vec<f32>,
     /// The water bodies, each sample's level (as f32 bits) to the body's own.
     levels: BTreeMap<u32, f64>,
+    /// Deep water is walked (the canvas's export settings, [`crate::export_settings::Settings::walk_deep_water`]).
+    pub walk_deep: bool,
 }
 
 impl Ground {
@@ -152,6 +154,7 @@ impl Ground {
         }
         let mut g = Ground::new(w, h, heights, paint, chasm, &header.json["water"])?;
         g.blend = blend;
+        g.walk_deep = crate::export_settings::Settings::of(header.json.get("export"), None).walk_deep_water;
         Ok(g)
     }
 
@@ -171,7 +174,7 @@ impl Ground {
         let levels = bodies.iter().map(|b| ((b.level as f32).to_bits(), b.level)).collect();
         let walled: Vec<f32> = heights.iter().zip(&chasm).map(|(&v, &c)| if c { f32::INFINITY } else { v }).collect();
         let water = if bodies.is_empty() { Vec::new() } else { crate::heightmap::flood(&walled, w, &bodies) };
-        Ok(Ground { w, h, heights, paint, chasm, blend: Vec::new(), water, levels })
+        Ok(Ground { w, h, heights, paint, chasm, blend: Vec::new(), water, levels, walk_deep: false })
     }
 
     /// The sample nearest (i, j), which may be off the canvas: its own edge carries on outward there.
@@ -185,15 +188,15 @@ impl Ground {
         self.water.get(k).copied().unwrap_or(f32::NAN)
     }
 
-    /// Whether a player can stand at sample (i, j): no chasm, no water deeper than they wade, no slope steeper than the walkmesh
-    /// takes.
+    /// Whether a player can stand at sample (i, j): no chasm, no water deeper than they wade (unless deep water is walked), no slope
+    /// steeper than the walkmesh takes.
     fn walkable(&self, i: isize, j: isize) -> bool {
         let k = self.at(i, j);
         if self.chasm[k] {
             return false;
         }
         let l = self.water_at(k);
-        if !l.is_nan() && l - self.heights[k] > SHALLOW {
+        if !self.walk_deep && !l.is_nan() && l - self.heights[k] > SHALLOW {
             return false;
         }
         let h = |di: isize, dj: isize| self.heights[self.at(i + di, j + dj)];
@@ -982,6 +985,13 @@ mod tests {
         let (split, _) = crossings("rivl", &h, &wet, &list);
         let e: Vec<&Crossing> = split.iter().filter(|c| c.dir == 'e').collect();
         assert!(e.iter().all(|c| c.outline.iter().all(|q| q[1] <= 70.0 * 0.625 || q[1] >= 80.0 * 0.625)), "none over the water");
+        // Walked deep water doesn't.
+        let mut walked =
+            ground(size, |i, j| if i > 140 && (70..80).contains(&j) { 2.0 } else { 5.0 }, &json!([{ "i": 150, "j": 75, "level": 4.0 }]));
+        walked.walk_deep = true;
+        let (through, _) = crossings("rivl", &h, &walked, &list);
+        let over = |c: &&Crossing| c.dir == 'e' && c.outline.iter().any(|q| (71.0 * 0.625..79.0 * 0.625).contains(&q[1]));
+        assert!(through.iter().any(|c| over(&c)), "one over the water");
         j["crossingsOff"] = json!([c.key]);
         let (fewer, _) = crossings("rivl", &header(j), &g, &list);
         assert_eq!(fewer.len(), all.len() - 2);

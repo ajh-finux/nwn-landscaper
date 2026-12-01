@@ -40,6 +40,8 @@ closes the dialog without exporting. For a canvas, the dialog's choices are its 
   pictures, so it changes little there.
 - **Trees as placeables**: **On** (the default) writes the trees as placeables; **Off** bakes them into the tiles
   ([below](#trees-as-placeables)).
+- **Deep water**: **Closed** (the default) keeps creatures out of water deeper than they wade; **Walkable** is for a module
+  that scripts swimming ([below](#walkable-deep-water)).
 
 The estimates come from the open area: its tiles, the tiles that mix textures, the objects past the edge, and an import's
 kept tiles as the last path check counted them. They say "about", and name the area a number was measured on. Under them,
@@ -95,6 +97,21 @@ material only for one it sends from the server, so these trees are not static: t
 unlike a baked crown they aren't cut away between the camera and the player. Each tree is a few draws of its own, where a baked
 tile draws all its trees of one texture at once, so a dense forest draws slower: on a GTX 1050, the forest showcase drew about
 16% slower than baked (80 to 67 frames a second), while the vale and the grassland drew as fast. It is on unless you turn it off.
+
+### Walkable deep water
+
+**Deep water: Walkable** is for a module that scripts swimming. Such a script tells deep water from the shallows by the
+walkmesh surface under the creature (`GetSurfaceMaterial`), so the water deeper than 0.5 m keeps the game's deep-water surface
+(row 17 of `surfacemat.2da`), but the Landscaper treats it as walked ground: the tile walkmeshes keep it as ground creatures
+stand on, the path nodes and the path check route through it, and a canvas's crossings may cross it. The water looks the same.
+
+The game itself walks a surface only where `surfacemat.2da` says so, and its own table says deep water isn't walkable. The
+module must change that: in its own `surfacemat.2da`, set row 17's `Walk` to `1`. The Landscaper never writes a
+`surfacemat.2da`, as one in its hak would override the module's. If the module doesn't, creatures still won't enter the deep
+water, but the path nodes say they can, so the game may plan a route across the water that a creature then can't follow. Tiles an import
+keeps as the original tileset's walk as that tileset made them.
+
+Closed, the export is the same as before the setting came.
 
 ## How long it takes
 

@@ -4,13 +4,14 @@
 //! The area's export settings, from the editor's Export dialog: what the export builds, apart from how the area looks.
 //!
 //! ```json
-//! "export": { "ground": "blended", "download": "smaller", "edge": "none", "tiles": "rebuild", "picture": 1024, "trees": "placeables" }
+//! "export": { "ground": "blended", "download": "smaller", "edge": "none", "tiles": "rebuild", "picture": 1024, "trees": "placeables",
+//!             "deep_water": "walkable" }
 //! ```
 //! Each key is optional; a missing one is the default: ground blended, the usual download, the scenery past the edge built, an
-//! import's untouched tiles kept as the original tileset's own, each baked tile's ground picture 512 px a side, and trees as
-//! placeables. An area saved before the dialog keeps its ground and download in `atmosphere` (`"ground": "blended"`,
+//! import's untouched tiles kept as the original tileset's own, each baked tile's ground picture 512 px a side, trees as
+//! placeables, and deep water closed. An area saved before the dialog keeps its ground and download in `atmosphere` (`"ground": "blended"`,
 //! `"download": "smaller"`), read when `export` doesn't say. A canvas's `export` applies to every piece (crate::cut). The debugging
-//! switches LS_BLEND_GROUND, LS_RDO, LS_NO_EDGE, LS_REBUILD_ALL, LS_BAKE and LS_TREE_PLACEABLES override the area's choices; the
+//! switches LS_BLEND_GROUND, LS_RDO, LS_NO_EDGE, LS_REBUILD_ALL, LS_BAKE, LS_TREE_PLACEABLES and LS_WALK_DEEP_WATER override the area's choices; the
 //! export's report says what each was.
 
 use serde_json::{Value as Json, json};
@@ -39,6 +40,9 @@ pub struct Settings {
     /// The area's trees (crate::objects::is_tree) written as placeables, the game drawing their models, rather than copied into
     /// every tile they stand over; they still cast the baked shadows and block walking.
     pub tree_placeables: bool,
+    /// Deep water walked ground for the Landscaper (walkmesh, path nodes, path check), still the game's deep-water surface, for
+    /// modules that script swimming by surface and make surfacemat.2da's deep water walkable themselves.
+    pub walk_deep_water: bool,
     /// The debugging switches that overrode the area's choices.
     pub switched: Vec<&'static str>,
 }
@@ -59,6 +63,7 @@ impl Settings {
             "tiles": if self.rebuild_all { "rebuild" } else { "keep" },
             "picture": self.picture,
             "trees": if self.tree_placeables { "placeables" } else { "baked" },
+            "deep_water": if self.walk_deep_water { "walkable" } else { "blocked" },
             "switches": self.switched,
         })
     }
@@ -93,6 +98,7 @@ fn choose(export: Option<&Json>, atmosphere: Option<&Json>, env: &dyn Fn(&str) -
     };
     let smaller_download = flag("LS_RDO").unwrap_or_else(|| word(export, atmosphere, "download", true) == Some("smaller"));
     let tree_placeables = flag("LS_TREE_PLACEABLES").unwrap_or_else(|| word(export, atmosphere, "trees", false) != Some("baked"));
+    let walk_deep_water = flag("LS_WALK_DEEP_WATER").unwrap_or_else(|| word(export, atmosphere, "deep_water", false) == Some("walkable"));
     let mut set = |name: &'static str| {
         let on = env(name).is_some();
         if on {
@@ -115,7 +121,7 @@ fn choose(export: Option<&Json>, atmosphere: Option<&Json>, env: &dyn Fn(&str) -
             .filter(|px| px.is_power_of_two() && (128..=2048).contains(px))
             .unwrap_or(PICTURE),
     };
-    Settings { ground, smaller_download, edge, original_border, rebuild_all, picture, tree_placeables, switched }
+    Settings { ground, smaller_download, edge, original_border, rebuild_all, picture, tree_placeables, walk_deep_water, switched }
 }
 
 #[cfg(test)]
@@ -139,6 +145,7 @@ mod tests {
                 rebuild_all: false,
                 picture: 512,
                 tree_placeables: true,
+                walk_deep_water: false,
                 switched: vec![]
             }
         );
@@ -146,7 +153,7 @@ mod tests {
             s.report(),
             json!({
                 "ground": "blended", "download": "standard", "edge": "built", "border": "original", "tiles": "keep", "picture": 512,
-                "trees": "placeables", "switches": []
+                "trees": "placeables", "deep_water": "blocked", "switches": []
             })
         );
     }
@@ -166,6 +173,10 @@ mod tests {
         assert!(!choose(Some(&json!({ "trees": "baked" })), None, &none).tree_placeables);
         assert_eq!(choose(Some(&json!({ "picture": 4096 })), None, &none).picture, 512);
         assert_eq!(choose(Some(&json!({ "picture": 256 })), None, &none).picture, 256);
+        let s = choose(Some(&json!({ "deep_water": "walkable" })), None, &none);
+        assert!(s.walk_deep_water);
+        assert_eq!(s.report()["deep_water"], "walkable");
+        assert!(!choose(Some(&json!({ "deep_water": true })), None, &none).walk_deep_water);
     }
 
     #[test]
@@ -199,13 +210,16 @@ mod tests {
             "LS_RDO" => Some("0".to_string()),
             "LS_NO_EDGE" | "LS_REBUILD_ALL" => Some(String::new()),
             "LS_BAKE" => Some("256".to_string()),
-            "LS_TREE_PLACEABLES" => Some("1".to_string()),
+            "LS_TREE_PLACEABLES" | "LS_WALK_DEEP_WATER" => Some("1".to_string()),
             _ => None,
         };
         let s = choose(Some(&e), None, &env);
         assert_eq!((s.ground, s.smaller_download, s.edge, s.rebuild_all, s.picture), (Ground::Blended, false, false, true, 256));
-        assert!(s.tree_placeables);
-        assert_eq!(s.switched, ["LS_BLEND_GROUND", "LS_RDO", "LS_TREE_PLACEABLES", "LS_NO_EDGE", "LS_REBUILD_ALL", "LS_BAKE"]);
+        assert!(s.tree_placeables && s.walk_deep_water);
+        assert_eq!(
+            s.switched,
+            ["LS_BLEND_GROUND", "LS_RDO", "LS_TREE_PLACEABLES", "LS_WALK_DEEP_WATER", "LS_NO_EDGE", "LS_REBUILD_ALL", "LS_BAKE"]
+        );
         // A switch set to something it doesn't take leaves the area's choice.
         let odd = |k: &str| (k == "LS_BLEND_GROUND" || k == "LS_BAKE").then(|| "yes".to_string());
         let s = choose(Some(&e), None, &odd);
