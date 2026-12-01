@@ -37,6 +37,8 @@ on:
       - "scripts/check-editor-files.py"
       - "scripts/pack-showcase.sh"
       - "scripts/app-smoke.sh"
+      - "scripts/mcp-licences.mjs"
+      - "scripts/mcp-smoke.mjs"
       - "deploy/release/**"
       - "app/tauri.conf.json"
       - ".github/release-notes.md"
@@ -106,6 +108,18 @@ jobs:
           scripts/pack-showcase.sh bundle-extras/web
           scripts/check-editor-files.py bundle-extras/web
           cp THIRD-PARTY-LICENSES.html bundle-extras/
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      # The archives only: the AI's way into a live session (docs/handbook/mcp.md), so a builder points their AI client at a
+      # file and installs nothing. Kept out of web/ here so the installers, which pack web/ whole, stay as they were.
+      - name: The MCP server, with its packages
+        run: |
+          set -eu
+          npm ci --prefix nwn-landscaper-web/mcp --omit=dev --ignore-scripts --no-audit --no-fund
+          mkdir bundle-extras/mcp
+          (cd nwn-landscaper-web/mcp && cp -r ./*.js package.json package-lock.json node_modules ../../bundle-extras/mcp/)
+          node scripts/mcp-licences.mjs bundle-extras/mcp > bundle-extras/mcp/THIRD-PARTY-LICENSES-MCP.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: extras
@@ -466,6 +480,7 @@ jobs:
             cp "$2" "$dir/"
             chmod +x "$dir/$(basename "$2")"
             cp -r web LICENSE LICENSES README.md CHANGELOG.md artifacts/extras/THIRD-PARTY-LICENSES.html "$dir/"
+            cp -r artifacts/extras/mcp "$dir/web/mcp"
             cp deploy/release/QUICKSTART.md "$dir/QUICKSTART.txt"
             if [ "$3" = zip ]; then zip -qr "dist/$dir.zip" "$dir"; else tar -czf "dist/$dir.tar.gz" "$dir"; fi
           }
@@ -520,6 +535,11 @@ jobs:
           mkdir unpacked
           if [ "${{ matrix.ext }}" = zip ]; then 7z x -y -ounpacked "$archive" >/dev/null; else tar -xzf "$archive" -C unpacked; fi
           scripts/release-smoke.sh "$(ls -d unpacked/nwn-landscaper-*)"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Its MCP server answers an AI client
+        run: node scripts/mcp-smoke.mjs "$(ls -d unpacked/nwn-landscaper-*)"
       - name: The display and screenshot tools (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends xvfb xauth dbus-x11 imagemagick >/dev/null
