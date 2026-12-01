@@ -213,6 +213,30 @@ fn raw(text: &str) -> Raw {
     RawValue::from_string(text.to_string()).expect("JSON")
 }
 
+/// The bodies of water `list` with an id each, as `Area.giveWaterIds` gives one to a body saved without: the next after the
+/// highest, in the list's order. Each body's text stays as it was but for the id added at its end.
+fn water_ids(list: Raw) -> Raw {
+    let Ok(bodies) = serde_json::from_str::<Vec<Raw>>(list.get()) else { return list };
+    let id_of = |b: &Raw| serde_json::from_str::<Value>(b.get()).ok().and_then(|v| v["id"].as_i64());
+    if bodies.iter().all(|b| id_of(b).is_some()) {
+        return list;
+    }
+    let mut top = bodies.iter().filter_map(id_of).max().unwrap_or(0).max(0);
+    let texts: Vec<String> = bodies
+        .iter()
+        .map(|b| match id_of(b) {
+            Some(_) => b.get().to_string(),
+            None => {
+                top += 1;
+                let t = b.get().trim_end();
+                let open = t.trim_end_matches('}').trim_end();
+                format!("{open}{}\"id\":{top}}}", if open.ends_with('{') { "" } else { "," })
+            }
+        })
+        .collect();
+    raw(&format!("[{}]", texts.join(",")))
+}
+
 /// `v` written as JSON kept as text.
 fn raw_of(v: &impl serde::Serialize) -> Raw {
     serde_json::value::to_raw_value(v).expect("JSON")
@@ -297,7 +321,7 @@ pub(crate) fn request(text: &str) -> Result<Request> {
 
     let mut extra = RawMap::default();
     extra.insert("palette", palette);
-    extra.insert("water", if truthy(&o["water"]) { r.get("water").cloned().unwrap_or_else(|| raw("[]")) } else { raw("[]") });
+    extra.insert("water", if truthy(&o["water"]) { r.get("water").cloned().map_or_else(|| raw("[]"), water_ids) } else { raw("[]") });
     extra.insert("chasm", raw_of(&area.chasm_runs()));
     let lights = lights.map(|l| l.as_array().into_iter().flatten().map(|p| json!([p[0], p[1]])).collect::<Vec<_>>());
     extra.insert("lights", raw_of(&lights));
@@ -920,6 +944,18 @@ mod tests {
         assert_eq!(j["chasm"], Value::Null);
         assert_eq!(j["lights"], Value::Null);
         assert!(j.get("export").is_none(), "no export settings chosen: none sent, as the editor sends none");
+    }
+
+    #[test]
+    fn water_saved_without_ids_gets_them_as_the_editor_gives_them() {
+        let ids = |w: &str| -> Vec<Value> {
+            let v: Value = serde_json::from_str(water_ids(raw(w)).get()).unwrap();
+            v.as_array().unwrap().iter().map(|b| b["id"].clone()).collect()
+        };
+        assert_eq!(ids(r#"[{"i":1,"j":2,"level":3.5},{"i":4,"j":5,"level":1}]"#), [json!(1), json!(2)]);
+        assert_eq!(ids(r#"[{"i":1,"j":2,"level":3,"id":4},{"i":4,"j":5,"level":1}]"#), [json!(4), json!(5)], "past the highest");
+        assert_eq!(water_ids(raw(r#"[{"id":2,"level":1.10}]"#)).get(), r#"[{"id":2,"level":1.10}]"#, "with ids: byte for byte");
+        assert_eq!(water_ids(raw(r#"[{"level":1.10}]"#)).get(), r#"[{"level":1.10,"id":1}]"#);
     }
 
     #[test]
