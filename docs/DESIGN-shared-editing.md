@@ -89,7 +89,8 @@ On your own machine the session's requests are also answered on one thread of th
 in one editor doesn't hold up everyone's edits.
 
 A participant whose connection drops is found by the second ping that fails to write (10 s at most) and leaves after 5 s more,
-unless it reconnects.
+unless it reconnects. One who joined has 60 s to open their first stream: they load the area and draw it first, which a busy
+machine takes many seconds over (the editor asks for the stream before it draws).
 
 ## Ordering in the editor
 

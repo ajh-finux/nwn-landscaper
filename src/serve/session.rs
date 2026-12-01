@@ -52,6 +52,9 @@ const STREAMS_MAX: usize = 128;
 const HEARTBEAT: Duration = Duration::from_secs(5);
 /// How long a participant whose stream closed stays in the session, for a reconnect.
 const GRACE: Duration = Duration::from_secs(5);
+/// How long one who joined has to open their first stream: they load the area and draw it first, which a busy machine takes
+/// many seconds over.
+const JOIN_GRACE: Duration = Duration::from_secs(60);
 /// How long the engine waits for a snapshot it asked for before asking someone else.
 const UPLOAD_WAIT: Duration = Duration::from_secs(20);
 /// The shortest time between two saves of a session.
@@ -94,6 +97,8 @@ struct Participant {
     user: String,
     base: u64,
     streams: usize,
+    /// Whether they have opened a stream yet (the grace before their first is [`JOIN_GRACE`]).
+    streamed: bool,
     since: Instant,
 }
 
@@ -202,16 +207,18 @@ impl State {
             user: user.to_string(),
             base,
             streams: 0,
+            streamed: false,
             since: Instant::now(),
         });
         self.note(Note::Presence);
         Ok(())
     }
 
-    /// Takes out the participants whose streams have been closed for longer than [`GRACE`] (or who joined and never opened one).
+    /// Takes out the participants whose streams have been closed for longer than [`GRACE`], and those who joined and opened none
+    /// within [`JOIN_GRACE`].
     fn sweep(&mut self) {
         let before = self.participants.len();
-        self.participants.retain(|p| p.streams > 0 || p.since.elapsed() < GRACE);
+        self.participants.retain(|p| p.streams > 0 || p.since.elapsed() < if p.streamed { GRACE } else { JOIN_GRACE });
         if self.participants.len() != before {
             self.note(Note::Presence);
         }
@@ -795,6 +802,7 @@ pub(super) fn events(cx: &mut Ask<'_>) -> Reply {
         }
         if let Some(p) = st.participants.iter_mut().find(|p| p.pid == pid) {
             p.streams += 1;
+            p.streamed = true;
             if fresh {
                 p.base = after;
             }
@@ -1098,10 +1106,24 @@ mod tests {
     fn a_participant_whose_stream_closed_leaves_after_the_grace() {
         let mut st = session();
         st.participants[0].streams = 1;
+        st.participants[1].streamed = true;
         st.participants[1].since = Instant::now() - GRACE * 2;
         st.sweep();
         assert_eq!(st.participants.iter().map(|p| p.pid.as_str()).collect::<Vec<_>>(), ["pa"]);
         assert!(matches!(st.notes.back(), Some((_, Note::Presence))));
+    }
+
+    #[test]
+    fn one_who_joined_has_longer_to_open_their_first_stream() {
+        // (A busy editor loads and draws the area before it asks for its stream: it isn't swept as one who left.)
+        let mut st = session();
+        st.participants[0].streams = 1;
+        st.participants[1].since = Instant::now() - GRACE * 2;
+        st.sweep();
+        assert_eq!(st.participants.len(), 2);
+        st.participants[1].since = Instant::now() - JOIN_GRACE - GRACE;
+        st.sweep();
+        assert_eq!(st.participants.iter().map(|p| p.pid.as_str()).collect::<Vec<_>>(), ["pa"]);
     }
 
     #[test]
