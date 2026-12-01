@@ -578,12 +578,15 @@ fn water_cells(hm: &heightmap::Heightmap, tx: usize, ty: usize, base: f32) -> Op
     (!tris.is_empty()).then_some(Grid { verts, tris })
 }
 
-/// The walkmesh `w` of tile (tx, ty) with the surfaces the game gets: deep water where blocked ground is under water (and walked
-/// deep water, when the area walks it), wading water where walkable ground is, else the painted texture's (grass unpainted).
+/// The walkmesh `w` of tile (tx, ty) with the surfaces the game gets: deep water where blocked ground is under water, the area's
+/// deep-water surface where it walks deep water (crate::export_settings::Settings::deep_water_surface), wading water where walkable ground is, else the painted texture's (grass unpainted).
 pub(super) fn surfaced(w: &Walk, tx: usize, ty: usize, painter: Option<&Painter>) -> Walk {
     let (ox, oy) = (tx as f32 * TILE + TILE / 2.0, ty as f32 * TILE + TILE / 2.0);
     let hm = heightmap::current();
     let walk_deep = heightmap::walks_deep_water();
+    let walked_row = hm.as_ref().map_or(MAT_DEEP_WATER, |h| h.export_settings().deep_water_surface);
+    let swim = hm.as_ref().is_some_and(|h| h.deep_water() == crate::export_settings::DeepWater::Swim);
+    let base = tile_level(tx, ty) as f32 * transition();
     let mut out = w.clone();
     for (f, m) in &mut out.faces {
         let c = f.map(|v| w.verts[v as usize]);
@@ -597,13 +600,26 @@ pub(super) fn surfaced(w: &Walk, tx: usize, ty: usize, painter: Option<&Painter>
         *m = match (*m == MAT_NONWALK, wet) {
             (true, true) => MAT_DEEP_WATER,
             (true, false) => MAT_NONWALK,
-            // (walked deep water keeps its surface, so a module's swimming tells it from the shallows)
-            (false, true) if walk_deep && heightmap::deep_water(x, y, SHALLOW) => MAT_DEEP_WATER,
+            // (walked deep water keeps a surface of its own, so a module's swimming tells it from the shallows)
+            (false, true) if walk_deep && heightmap::deep_water(x, y, SHALLOW) && (!swim || swum(hm.as_deref(), &c, x, y, base)) => {
+                walked_row
+            }
             (false, true) => MAT_WATER,
             (false, false) => painter.map_or(MAT_GRASS, |p| p.textures[p.nearest(x, y) as usize].surface),
         };
     }
     out
+}
+
+/// How near full swim depth a face must lie to take the deep-water surface at swim depth (m). A swim script switches on that
+/// surface, and a swimmer on the slope up to the shore, shallower than this, would stick out of the water or lie on it.
+const SWIM_SURFACE_SLACK: f32 = 0.1;
+
+/// Whether a walkmesh face (corners `c` over the tile's `base`, middle at area (x, y)) lies at swim depth: its highest corner at
+/// least [`heightmap::SWIM_DEPTH`] less [`SWIM_SURFACE_SLACK`] under the water.
+fn swum(hm: Option<&heightmap::Heightmap>, c: &[[f32; 3]; 3], x: f32, y: f32, base: f32) -> bool {
+    let top = c.iter().map(|v| v[2]).fold(f32::MIN, f32::max) + base;
+    hm.and_then(|h| h.water_at(x, y)).is_some_and(|l| l - top >= heightmap::SWIM_DEPTH - SWIM_SURFACE_SLACK - 1e-3)
 }
 
 /// The game's grass over the area's grass-surfaced ground: the `.set`'s [GRASS] numbers.
@@ -789,6 +805,19 @@ fn turned_keys<'a>(o: u8, [tl, tr, bl, br]: [&'a str; 4], [top, right, bottom, l
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_faces_near_full_swim_depth_take_the_deep_water_surface() {
+        // Water at 2.5 m everywhere, the tile's base 1 m up: a face is swum when its highest corner is 0.8 m or more under.
+        let hm = heightmap::Heightmap { water: vec![2.5; 9], ..heightmap::plain() };
+        let face = |top: f32| [[0.0, 0.0, 0.6], [1.0, 0.0, 0.6], [0.0, 1.0, top - 1.0]];
+        let swum_at = |top: f32| swum(Some(&hm), &face(top), 5.0, 5.0, 1.0);
+        assert!(swum_at(2.5 - heightmap::SWIM_DEPTH), "at full swim depth");
+        assert!(swum_at(1.7), "0.8 m under: the boundary holds");
+        assert!(!swum_at(1.71), "a corner shallower than 0.8 m: the wading strip");
+        assert!(!swum_at(2.2));
+        assert!(!swum(None, &face(1.6), 5.0, 5.0, 1.0), "no terrain");
+    }
 
     #[test]
     fn a_tall_models_crown_fades_cut_flat_and_its_trunk_and_small_models_stay_solid() {

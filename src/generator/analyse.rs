@@ -6,7 +6,7 @@
 use anyhow::Result;
 
 use super::{
-    CROSSING_LIMIT, TILE, WALKABLE_NZ, area_plan, generate, hak_name, height, in_parallel, plan_digest, sim_area_of, simulate_all,
+    CROSSING_LIMIT, TILE, WALKABLE_NZ, area_plan, generate, hak_name, in_parallel, plan_digest, sim_area_of, simulate_all,
     tile_crossings_for, tile_mesh, tiles_x, tiles_y, walkmesh_raw,
 };
 use crate::{heightmap, objects, oracle, seams, sim};
@@ -41,11 +41,11 @@ pub(super) fn start_point() -> [f32; 3] {
             let a = k as f32 / (8 * r.max(1)) as f32 * std::f32::consts::TAU;
             let (x, y) = (cx + r as f32 * 0.5 * a.cos(), cy + r as f32 * 0.5 * a.sin());
             if area.on_walkmesh(x, y) {
-                return [x, y, height(x, y)];
+                return [x, y, super::walk_ground(x, y)];
             }
         }
     }
-    [cx, cy, height(cx, cy)]
+    [cx, cy, super::walk_ground(cx, cy)]
 }
 
 /// The export warning's words for a tile with `count` crossings over [`CROSSING_LIMIT`].

@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 
 use super::plan::{Walk, area_plan, plan_digest, plan_rounds_with, sim_area_of, simulate_all, walkmesh_on};
-use super::{MAT_NONWALK, TILE, WALKABLE_NZ, aabb_body, height, mdl, num, tile_level, tile_name, tiles_x, tiles_y, transition};
+use super::{MAT_NONWALK, TILE, WALKABLE_NZ, aabb_body, mdl, num, tile_level, tile_name, tiles_x, tiles_y, transition, walk_ground};
 use crate::heightmap::{self, Bridge};
 
 /// A deck this far (m) over the ground under it is a layer of its own; nearer, it rests on the ground.
@@ -61,7 +61,8 @@ fn deck_at(bridges: &[Bridge], x: f32, y: f32) -> Option<f32> {
 /// Whether a creature stands on the ground at (x, y): no steeper than the walkmesh's slope limit (a cliff under a deck's end is not).
 fn level(x: f32, y: f32) -> bool {
     let s = 0.3125;
-    let steep = ((height(x + s, y) - height(x - s, y)).abs()).max((height(x, y + s) - height(x, y - s)).abs()) / (2.0 * s);
+    let g = walk_ground;
+    let steep = ((g(x + s, y) - g(x - s, y)).abs()).max((g(x, y + s) - g(x, y - s)).abs()) / (2.0 * s);
     steep < (1.0 - WALKABLE_NZ * WALKABLE_NZ).sqrt() / WALKABLE_NZ
 }
 
@@ -83,7 +84,7 @@ pub(crate) struct Pressed {
 impl Pressed {
     /// The deck over (x, y) when it is over walkable ground more than [`OVER`] under it.
     fn over(&self, x: f32, y: f32) -> Option<f32> {
-        deck_at(&self.bridges, x, y).filter(|&d| d - height(x, y) > OVER && level(x, y))
+        deck_at(&self.bridges, x, y).filter(|&d| d - walk_ground(x, y) > OVER && level(x, y))
     }
 
     /// A stacked tile's floor layer at (x, y) (height, blocked; `step` apart): a deck where it is not [`Pressed::over`] the
@@ -268,7 +269,7 @@ fn split_of(p: &Pressed, tx: usize, ty: usize) -> f32 {
     let (mut floor, mut deck, mut cramped) = (f32::MIN, f32::MAX, false);
     for (x, y) in points(tx, ty) {
         if let Some(d) = p.over(x, y) {
-            let g = height(x, y);
+            let g = walk_ground(x, y);
             floor = floor.max(g);
             deck = deck.min(d);
             cramped |= d - g < HEADROOM;

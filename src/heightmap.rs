@@ -48,6 +48,7 @@
 //! object-mode placeables `<prefix>_p<id>`) in place of the area's name: a canvas's pieces share the canvas's, so a re-cut that moves
 //! a door into another piece keeps its tag.
 
+use crate::export_settings::DeepWater;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
@@ -292,8 +293,8 @@ pub struct Heightmap {
     pub serial: u64,
     /// Each sample's normal ([`Heightmap::sample_normal`]), the halo's included, made on first use.
     pub(crate) normals: std::sync::OnceLock<Vec<[f32; 3]>>,
-    /// Its export settings' [`walk_deep_water`](crate::export_settings::Settings::walk_deep_water), read on first use.
-    pub(crate) walk_deep: std::sync::OnceLock<bool>,
+    /// Its export settings' [`deep_water`](crate::export_settings::Settings::deep_water), read on first use.
+    pub(crate) walk_deep: std::sync::OnceLock<DeepWater>,
 }
 
 /// The most tiles a halo reaches beyond the area: the game client's scene covers 5 cells around an area, and edge scenery past
@@ -378,13 +379,25 @@ pub fn deep_water(x: f32, y: f32, shallow: f32) -> bool {
         .is_some_and(|h| h.water_at(x, y).is_some_and(|l| l - h.at(x, y) > shallow))
 }
 
-/// Whether the loaded area's deep water is walked ground ([`crate::export_settings::Settings::walk_deep_water`]).
+/// Whether the loaded area's deep water is walked ground ([`crate::export_settings::Settings::deep_water`]).
 pub fn walks_deep_water() -> bool {
+    CURRENT.read().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().is_some_and(|h| h.deep_water() != DeepWater::Blocked)
+}
+
+/// How far under the water's surface a swimmer's walkmesh lies (m), where the bed is deeper. Swim animations hold the body about
+/// 0.6 to 0.7 m over the ground the creature stands on (a common pack's root sits at z 0.60 to 0.71), so a walkmesh this far
+/// down keeps the head and shoulders out of the water; on the bed, a swimmer is under it.
+pub const SWIM_DEPTH: f32 = 0.9;
+
+/// The loaded area's walk height at (x, y) when its deep water is walked at swimming depth ([`Heightmap::swim_at`]); None
+/// otherwise or with no terrain.
+pub fn swim_height(x: f32, y: f32) -> Option<f32> {
     CURRENT
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
-        .is_some_and(|h| *h.walk_deep.get_or_init(|| h.export_settings().walk_deep_water))
+        .filter(|h| !h.water.is_empty() && h.deep_water() == DeepWater::Swim)
+        .map(|h| h.swim_at(x, y))
 }
 
 /// Reads the terrain `json_path` (see the module comment) and makes it the loaded one ([`current`]).
@@ -1059,6 +1072,21 @@ impl Heightmap {
         self.bilinear(&g, x, y, |k| g.data[k])
     }
 
+    /// The swimmer's walk height at area coordinates: each sample [`SWIM_DEPTH`] under its water's surface or its ground, whichever
+    /// is higher, bilinear between them, so it meets the bank and a step between water levels as a slope, never a gap.
+    pub fn swim_at(&self, x: f32, y: f32) -> f32 {
+        let g = self.grids();
+        self.bilinear(&g, x, y, |k| match g.water.get(k) {
+            Some(l) if !l.is_nan() => g.data[k].max(l - SWIM_DEPTH),
+            _ => g.data[k],
+        })
+    }
+
+    /// How its deep water is walked ([`crate::export_settings::Settings::deep_water`]).
+    pub fn deep_water(&self) -> DeepWater {
+        *self.walk_deep.get_or_init(|| self.export_settings().deep_water)
+    }
+
     /// Where a render mesh of vertices `step` metres apart puts its vertex for area point (x, y), and the point whose paint its
     /// steep faces take. In an interior, a wall rose across one sample (a room's edge), so the mesh drew it leaning by a sample's
     /// width: a door stood clear of it at the top and into it at the foot. There the vertices up the wall go onto its foot's line
@@ -1392,6 +1420,23 @@ mod tests {
         assert_eq!(hm.chasm_depth(x, rock), 0.0);
         assert_eq!(hm.chasm_fall(x, rock), -6.0);
         assert!(!hm.in_chasm(x, rock));
+    }
+
+    #[test]
+    fn a_swimmer_walks_swim_depth_under_the_surface_or_on_higher_ground_with_no_step() {
+        // Each row: a bed at 0 m, 2 m, then dry ground at 3 m; water at 2.5 m over the first two samples.
+        let nan = f32::NAN;
+        let hm = Heightmap { data: [0.0, 2.0, 3.0].repeat(3), water: [2.5, 2.5, nan].repeat(3), ..plain() };
+        let s = |x: f32| hm.swim_at(x, 5.0);
+        assert!((s(0.0) - (2.5 - SWIM_DEPTH)).abs() < 1e-6, "deep: swim depth under the surface");
+        assert!((s(5.0) - 2.0).abs() < 1e-6, "shallower than swim depth: the bed");
+        assert!((s(10.0) - 3.0).abs() < 1e-6, "dry: the ground");
+        // Bilinear between the samples, so no gap or step at the change-over.
+        assert!((s(2.5) - (1.6 + 2.0) / 2.0).abs() < 1e-6);
+        assert!((0..=100).map(|k| s(k as f32 * 0.1)).collect::<Vec<_>>().windows(2).all(|w| (w[1] - w[0]).abs() < 0.03));
+        // With no water, the ground itself.
+        let dry = Heightmap { data: [0.0, 2.0, 3.0].repeat(3), ..plain() };
+        assert_eq!(dry.swim_at(2.5, 5.0), dry.at(2.5, 5.0));
     }
 
     #[test]

@@ -50,7 +50,7 @@ pub(crate) fn on_top(x: f32, y: f32, step: f32) -> Option<(f32, bool, bool)> {
     if !scene.near_top(x, y, 0.5 * step) {
         return None;
     }
-    top_sample(x, y, step, &height, &|x, y| scene.top_at(x, y).map(|t| t.0))
+    top_sample(x, y, step, &walk_ground, &|x, y| scene.top_at(x, y).map(|t| t.0))
 }
 
 /// [`on_top`] over ground `ground` and tops `top` (the highest top's height at a point, if any).
@@ -94,14 +94,20 @@ pub(crate) fn walk_point(x: f32, y: f32, step: f32) -> (f32, bool) {
     match on_top(x, y, step) {
         Some((z, wall, true)) => (z, wall || in_void(x, y) || objects::scene().is_some_and(|s| s.blocks(x, y))),
         Some((z, wall, false)) => (z, wall || blocked(x, y)),
-        None => (height(x, y), blocked(x, y)),
+        None => (walk_ground(x, y), blocked(x, y)),
     }
+}
+
+/// The ground creatures walk on at (x, y): [`height`], or the swim surface where the area walks deep water at swimming depth
+/// ([`heightmap::swim_height`]).
+pub(crate) fn walk_ground(x: f32, y: f32) -> f32 {
+    heightmap::swim_height(x, y).unwrap_or_else(|| height(x, y))
 }
 
 /// The walk surface (surfacemat.2da row) of a walkable top over the ground at (x, y), if one is.
 pub(crate) fn top_surface(x: f32, y: f32) -> Option<u32> {
     let scene = objects::scene()?;
-    scene.top_at(x, y).filter(|(t, _)| *t > height(x, y)).map(|(_, s)| s)
+    scene.top_at(x, y).filter(|(t, _)| *t > walk_ground(x, y)).map(|(_, s)| s)
 }
 
 /// Whether (x, y) is in a chasm (see `heightmap::fit_chasm`): nothing walks there, however flat its floor.
@@ -242,7 +248,8 @@ pub(super) fn tile_level(tx: usize, ty: usize) -> i32 {
     for j in 0..=n {
         for i in 0..=n {
             let (x, y) = (tx as f32 * TILE + i as f32, ty as f32 * TILE + j as f32);
-            let z = height(x, y);
+            // (the walked ground: the engine's pathing wants the walkmesh near the tile's level, and a swimmer's is over the bed)
+            let z = walk_ground(x, y);
             all += z;
             if !hm.as_ref().is_some_and(|h| h.in_chasm(x, y)) {
                 sum += z;

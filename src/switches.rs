@@ -60,7 +60,7 @@ pub const SWITCHES: &[(&str, &str, Effect)] = {
         ),
         (
             "LS_WALK_DEEP_WATER",
-            "`1` or `0`: every area's deep water walked ground (still the deep-water surface), or closed, whatever the area chose (its Export dialog's deep water)",
+            "`1`, `swim` or `0`: every area's deep water walked ground on its bed or at swimming depth (still the deep-water surface), or closed, whatever the area chose (its Export dialog's deep water)",
             X,
         ),
         (

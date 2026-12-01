@@ -52,7 +52,7 @@ pub(crate) use self::progress::{Cancelled, cancel as cancel_export, json as expo
 pub(crate) const TILE_METRES: f32 = TILE;
 /// soft.rs's CONTRAST, for the blend shader.
 pub(crate) const LUM_CONTRAST: f32 = soft::CONTRAST;
-pub(crate) use self::terrain::{CLIFF_OVERRIDE, FLAT_OVERRIDE, RUGGED_OVERRIDE, blocked, height};
+pub(crate) use self::terrain::{CLIFF_OVERRIDE, FLAT_OVERRIDE, RUGGED_OVERRIDE, blocked, height, walk_ground};
 use self::terrain::{flat, ground_normal, in_void, render_point, rugged, tile_level, transition};
 use self::tile::{crlf, set_file, surfaced, tile_model, tile_wok};
 use crate::{heightmap, paint, shared};
