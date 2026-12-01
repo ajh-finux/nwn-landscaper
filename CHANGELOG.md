@@ -6,6 +6,126 @@ All notable changes to the Landscaper engine; the editor's are in
 and the editor, or the files it writes. [nwn-bake](https://github.com/plenarius/nwn-bake) has its own changelog. Changes not
 released yet wait in `changelog.d/`, a file each, until the release puts them in its section.
 
+## 0.8.5
+
+- **Blended ground is the default.** Where textures meet, the game now mixes the library textures as it draws, unless the
+  area chooses Baked in its Export settings: the grassland showcase's hak is about half the size (53 to 27 MB) and its export
+  about five times faster, for about a tenth to a third fewer frames where textures meet on older graphics cards
+  ([Ground where textures meet](docs/handbook/export.md#ground-where-textures-meet)). An area that never chose, such as one
+  saved before 0.8.4's Export dialog, now exports blended.
+- **Trees past the edge drew white when their mesh names a material.** The edge scenery's fade material took the name a tree's
+  mesh gives as its picture; for trees whose mesh names an MTR (the TAP trees) the game found no picture and drew them untextured,
+  leaves as solid cards. It now draws that MTR's `texture0`, and gives the fade material the TXI the game reads for the original
+  name, so leaves set to punchthrough are cut out.
+- **Smaller score maps.** Blended ground's score map is a 24-bit TGA when it holds three paints or fewer, as the shader reads
+  no channel past the tile's paints: the same texels, a quarter fewer bytes. The showcase grassland's hak is 0.8 MB smaller
+  (28.9 to 28.1 MB), the dunes' 1.3 MB. `LS_SCORE_TGA32` writes 32-bit maps as before.
+- **Smaller tiles.** A tile's walkmesh now thins its border too and may stray 2 cm from the plan instead of 1 cm, and its ground
+  2 cm and 3 degrees from the grid instead of 1 cm and 1 degree, except within 2 m of water and 0.5 m of its level, where the
+  shoreline is drawn. The showcases' haks are 13 to 27% smaller (the grassland's 26.8 to 22.3 MB, the dunes' 26.6 to 19.5 MB);
+  nothing changes in game stills, and on the route tests no terrain had more stuck routes than before. `LS_FINE_MESHES` exports
+  as before, byte for byte.
+- **Trees as placeables are shaded as baked trees**: a tree under other crowns or in a cliff's shadow comes out as dark as it
+  would baked, not lit by the game alone. Each tree's placeable carries its shade (at its foot and its top) as a material
+  parameter in the area file, read by a small material named after each tree texture; no model is copied. The trees are no
+  longer static, so the game can read it, and are seen across the whole area. It costs about 0.6 KB of module a tree and 4 KB of
+  hak ([Trees as placeables](docs/handbook/export.md#trees-as-placeables)). `LS_UNSHADED_TREES` writes them as before
+  ([Debugging switches](docs/DEBUGGING.md)).
+- **Trees as placeables**, an export setting (`"export": { "trees": "placeables" }`, off by default): the area's trees, any
+  object over 4 m tall, are written as static placeables the game draws from its own model, instead of being copied into every
+  tile they stand over. They keep their place, bearing and size, their baked shadows on the ground and on baked objects, and
+  their walking footprint; bushes, ferns, rocks and the trees past the edge stay baked. With blended ground, the vale showcase's hak
+  goes from 53.3 to 29.1 MB, the forest's from 267.6 to 188.4 MB ([Trees as placeables](docs/handbook/export.md#trees-as-placeables)).
+  `LS_TREE_PLACEABLES=1` or `0` overrides the area's choice ([Debugging switches](docs/DEBUGGING.md)).
+- **Bridges for NWNX WalkLayers.** An area file's `bridges` (`from`, `to`, `width`, optional `deck` height) become stacked
+  tiles: creatures walk over the deck while others walk under it, on a server with the WalkLayers plugin. Only tiles where the
+  deck is over walkable ground below are stacked; where it rests on the rims it is part of the plain tile's walkmesh. The
+  export adds a floor and a deck tile for each stacked tile to the tileset, each with its own walkmesh and path node, and
+  `<area>.jui`, the plugin's setup file, to the hak. No editor tool makes bridges yet. The placed tile,
+  which players' clicks are checked on, follows the plugin's rules for clicks onto a deck: its path node joins both layers'
+  exits, the deck's faces come first and meet the ground on shared vertices, and nothing non-walkable stands in the way on it.
+
+## 0.8.4
+
+- **The handbook no longer says a canvas's Export and Publish aren't in the editor yet**: they are, since 0.8.0
+  ([Canvases](docs/handbook/canvases.md), [The whole path](docs/BUILDER-WORKFLOW.md)).
+- **Chasms in caves.** [Chasms](docs/handbook/terrain.md#chasms) work in caves and interiors (the editor opens them only in
+  dug floor). A chasm against a cave's wall drops under the floor beside it, never under the rock, and the wall stays lit down
+  to the floor and fades only below it; before, it was dark from the rock's top down, like a slot cut into the wall.
+- **`landscaper export` and `check` take an area file as the editor saves it** (its copy in the data folder's `areas/`, File →
+  Download area, a showcase area): they used to stop with "error: spacing", reading only an export's header. The file goes
+  through the same steps as the editor's Export, its band round the area included, so the hak and the module are byte for byte
+  the editor's ([README](README.md#export)).
+- **Sharper baked ground.** Every DXT1 texture an export writes (baked tiles, halo tiles, shadow maps) now has its block
+  colours fitted to its pixels by least squares, not taken from the colour box's corners: about 1 dB better on every baked
+  tile of the showcase's plains and canyon, with less of the blocky look on gravel. The hak is the same size; an export takes
+  about a tenth more processor time.
+- **An area's export settings**: the area's JSON has an `export` object for what the export builds, set in the editor's new
+  Export settings dialog: the ground where textures meet, a smaller download, the scenery past the edge (`"edge": "none"`
+  builds none), an import's untouched tiles kept or rebuilt (`"tiles": "rebuild"`), and the ground picture size (`"picture"`:
+  256, 512 or 1024). An area set before keeps its ground and download from `atmosphere`; a canvas's settings are its every
+  piece's; the debugging switches still override. The report says what each was (`export_settings`) and how long the export
+  took (`seconds`) ([Export settings](docs/handbook/export.md#export-settings)).
+- **An imported area keeps the tiles you didn't change.** They stay the original tileset's own tiles in the export (stock or a
+  hak's), placed, lit and walked as before, and cost nothing in the area's hak; only the changed tiles are built again, planned
+  to meet them ([An imported area's tiles](docs/handbook/export.md#an-imported-areas-tiles)). An untouched import of Lake
+  Dantuc (wsf10, 14 x 10) exports a 2.3 MB hak instead of 57 MB, from the editor or the command line. The band round an import
+  stays out of its export until you shape it or place something on it: then the tiles along the edge are built again to draw
+  it. Re-import an area to get this: older imports rebuild every tile as before. `LS_REBUILD_ALL` rebuilds every tile
+  ([DEBUGGING.md](docs/DEBUGGING.md)).
+- **An area exported with [Baked shadows](docs/handbook/light.md#shadows) at 0 no longer crashes the game.** In 0.8.3 the
+  game stopped while loading such an area when a tile had ground in a library texture or rock: without a shadow map, those
+  meshes were written in a way the game can't read. They load now.
+- **An imported area keeps its original border.** Past its edge the game draws the original tileset's own hills, trees and
+  cliffs, as round the original area, instead of a flat plane: the export names the original tiles' edge keys for the tiles
+  along the edge and adds the original tileset's edge table (from the module's haks, then the game) to its own, a few KB of
+  hak. A tile along the edge you change gets the Landscaper's scenery past it, or keeps the original border when its outer side
+  is unchanged; where that scenery meets the original border, a wall closes the gap a raised or lowered edge left. **Scenery
+  past the edge** in the Export settings offers **Keep the original border** (an import's default), **Rebuild the edge
+  scenery** (the band built, the tiles along the edge rebuilt to draw it) and **None**
+  ([An imported area's border](docs/handbook/export.md#an-imported-areas-border)). Re-import an area to get this.
+- **nwn-bake 0.7.2.** Its area pictures and model bakes read a texture name past 16 characters as the game does, by its first 16
+  (Layonara's wsf tilesets and titan creatures have such names), and the browser build takes its WASI support from the release
+  instead of a pre-release commit.
+- **Install with Homebrew or winget.** On macOS, `brew install --cask plenarius/tap/nwn-landscaper`; on Windows,
+  `winget install Plenarius.NWNLandscaper` once winget's review has accepted the package. Publishing a release updates both
+  (`.github/workflows/packages.yml`). See [Install on macOS](docs/handbook/install-macos.md) and
+  [Install on Windows](docs/handbook/install-windows.md).
+- **Baked trees, ferns, weeds, reeds and rocks draw much faster in the game.** Each tile now holds its baked objects as one mesh
+  a texture and look (see-through or solid, fading crown, glow), past the area's edge too, instead of one mesh for each mesh of
+  each object: a fern alone was 20, so a forest tile had about 190 and an edge tile up to 1,450, and the game was held up by the
+  number of meshes it drew, not by the graphics card. The picture is the same (only the order in which see-through leaf edges
+  overlap can differ). On a GTX 1050, the forest showcase went from 38–51 to 64–71 frames a second and the swamp from 28–59 to
+  55–76 (the swamp's reeds, at their slowest, from 12 to 54); the forest's hak from 329 to 287 MB and the swamp's from 350 to
+  318 MB. `LS_SCATTER_NODES=1` writes them the old way, to compare ([Debugging switches](docs/DEBUGGING.md)).
+- **Baked trees, rocks, ferns and bushes are shaded as the ground under them.** A tree in a cliff's shadow or under another
+  tree's crown no longer stands in full sun on dark ground: each of its corners takes the shade the ground's shadow map is made
+  from, measured where the corner stands (a crown reaching out of the shadow stays lit). As on the ground, only the sun or moon
+  is shaded, so torches and tile lights still light it, and an object in full sun is drawn as before
+  ([Light](docs/handbook/light.md)). Haks grow by 8 bytes a baked vertex: the swamp showcase's from 333.3 to 363.6 MB (9%),
+  the forest's from 300.6 to 316.0 MB (5%), the others by 0.2–3%. `LS_UNSHADED_OBJECTS=1` draws them the old way, to compare
+  ([Debugging switches](docs/DEBUGGING.md)).
+- **A smaller download, if you ask for it.** A new choice, now in the Export settings dialog,
+  [Smaller download](docs/handbook/export.md#a-smaller-download), encodes the area's baked ground pictures (tiles and edge
+  scenery) so that NWSync and zip compress them better: each 4 x 4 block may repeat one of the 32 before it when the error that
+  adds is small (rate-distortion optimisation, after Rich Geldreich's). The hak is the same size. Off by default; shadow maps are
+  never encoded this way, as their steps would show. Measured on the showcase:
+
+  | Area | Download (NWSync, zstd 3), off → on | Zipped hak | Export, processor time |
+  |---|---|---|---|
+  | Grassland (lsplains) | 35.8 → 32.3 MB (−10 %) | 35.7 → 32.6 MB (−9 %) | 583 → 678 s (+16 %; 110 → 125 s on the clock) |
+  | Canyon (lscanyon) | 30.4 → 28.2 MB (−7 %) | 30.0 → 28.2 MB (−6 %) | 370 → 418 s (+13 %; 74 → 78 s on the clock) |
+
+  The ground comes out about 0.8 dB softer, half of what #171's encoder gained. `LS_RDO=1` or `0` turns it on or off for every
+  area ([Debugging switches](docs/DEBUGGING.md)).
+- **Walk on top of baked objects.** A baked object with `"walkTop": true` puts its model's top into the tile walkmesh, so
+  stairs, ramps, bridges, platforms and flat rocks you place become ground creatures walk on, with a walk sound of their own
+  (`"walkSurface"`: stone by default, or wood, dirt, grass, carpet, metal, sand, snow). Where its top covers the ground, the top
+  is walked (one surface a point, as NWN's walkmeshes have), over water and chasms too. Stairs join the ground as a ramp; a top
+  that rises more than about a riser over a stride (a rock's 1 m lip, a bridge's side) is a wall. The route check walks it as
+  the game does. Off by default: an area without it exports byte for byte as before
+  ([Scatter and Place](docs/handbook/scatter.md#walkable-tops)).
+
 ## 0.8.3
 
 - **Blended ground, an area's choice.** **Ground** in **Sky & fog** can draw tiles where textures meet in the game's shader,

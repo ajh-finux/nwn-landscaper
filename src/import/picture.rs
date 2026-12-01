@@ -398,8 +398,8 @@ mod tests {
                         }
                     }
                 }
-                for c in 0..3 {
-                    img.data[k * 4 + c] = (sum[c] / n) as u8;
+                for (c, value) in sum.iter().copied().enumerate() {
+                    img.data[k * 4 + c] = (value / n) as u8;
                 }
             }
         }

@@ -4,10 +4,11 @@
 //! A bounded, local relay. The host browser owns Area/brush mathematics and undo;
 //! the relay orders inputs, deduplicates retries, keeps the latest acknowledged
 //! snapshot for guests, and guards the sole autosave writer. No host migration.
-use super::{Answer, Ask, json_response, read_body, refuse};
+use super::{Answer, Ask, json_response, read_body, refuse, response_header};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tiny_http::Method;
@@ -28,6 +29,8 @@ struct Session {
     host: String,
     seen: Instant,
     area: String,
+    // Captured from the authenticated host's server-side workspace, never a request parameter.
+    host_areas: PathBuf,
     snapshot: Value,
     originals: Value,
     view: Value,
@@ -79,6 +82,7 @@ fn create(v: Value) -> Result<(Session, String)> {
             host: host.clone(),
             seen: Instant::now(),
             area,
+            host_areas: crate::workspace::areas_dir(),
             snapshot: v["snapshot"].clone(),
             originals: v["originals"].clone(),
             view: Value::Null,
@@ -224,6 +228,126 @@ fn acknowledge(s: &mut Session, v: &Value) -> Result<Value> {
     Ok(json!({"cursor":s.cursor,"revision":s.revision}))
 }
 
+// All selectors, including the session ID and participant token, travel in
+// headers. Neither credentials nor client-supplied paths enter URLs or errors.
+#[derive(Clone, Copy)]
+struct ImageRequest<'a> {
+    session: &'a str,
+    token: &'a str,
+    area: &'a str,
+    image: &'a str,
+    layer: &'a str,
+}
+
+#[derive(PartialEq, Eq)]
+struct ImageTarget {
+    dir: PathBuf,
+    area: String,
+    layer: Option<String>,
+}
+
+type ImageDenied = (u16, &'static str);
+
+fn authorize_image(s: Option<&Session>, req: &ImageRequest<'_>) -> std::result::Result<ImageTarget, ImageDenied> {
+    let s = s.ok_or((409, "shared session ended"))?;
+    if req.session != s.id || !alive(s) {
+        return Err((409, "shared session ended or expired"));
+    }
+    if req.token.is_empty() || !s.people.contains_key(req.token) {
+        return Err((403, "join the shared session before reading images"));
+    }
+    if !super::query::area_name_ok(req.area)
+        || !crate::editor_area::layer_token(req.image)
+        || (!req.layer.is_empty() && !crate::editor_area::layer_token(req.layer))
+    {
+        return Err((400, "invalid image selector"));
+    }
+    if req.area != s.area || s.snapshot["name"] != s.area {
+        return Err((409, "shared map changed; refresh its snapshot"));
+    }
+    let layers = &s.snapshot["authoringLayers"];
+    if layers["version"].as_f64() != Some(1.0) {
+        return Err((404, "no acknowledged reference image"));
+    }
+    let images = layers["images"].as_array().filter(|a| a.len() <= 4096).ok_or((404, "no acknowledged reference image"))?;
+    let mut matches = images.iter().filter(|i| i.get("areaId").is_none() && i["id"] == req.image);
+    let image = matches.next().ok_or((404, "no acknowledged reference image"))?;
+    if matches.next().is_some() {
+        return Err((404, "ambiguous reference image"));
+    }
+    // Resolve from the acknowledged record, never from a caller's path or
+    // a queued (not yet accepted) edit. The explicit source selector also
+    // rejects a stale request if a deleted image ID is reused.
+    let source = &image["source"];
+    if source["kind"] != "underlay" || source["name"] != s.area {
+        return Err((404, "reference is not on the current shared area"));
+    }
+    let layer = match source.get("layer") {
+        None if req.layer.is_empty() => None,
+        Some(v) => {
+            let layer =
+                v.as_str().filter(|id| crate::editor_area::layer_token(id)).ok_or((404, "reference source changed or is invalid"))?;
+            if layer != req.layer {
+                return Err((404, "reference source changed or is invalid"));
+            }
+            Some(layer.to_string())
+        }
+        _ => return Err((404, "reference source changed or is invalid")),
+    };
+    // An explicitly referenced legacy per-area underlay (no source.layer) is
+    // supported. A standalone snapshot.underlay is not a canonical image and
+    // cannot be selected through this endpoint.
+    let definitions = layers["layers"].as_array().filter(|a| a.len() <= 1024).ok_or((404, "no acknowledged reference layer"))?;
+    let owner =
+        image["layerId"].as_str().filter(|id| crate::editor_area::layer_token(id)).ok_or((404, "no acknowledged reference layer"))?;
+    if definitions.iter().filter(|l| l["id"] == owner).count() != 1 {
+        return Err((404, "no unambiguous reference layer"));
+    }
+    Ok(ImageTarget { dir: s.host_areas.clone(), area: s.area.clone(), layer })
+}
+
+fn refuse_image(status: u16, why: &str) -> Answer {
+    refuse(status, why).with_header(response_header("Cache-Control", "no-store"))
+}
+
+fn shared_image_reply(live: &Mutex<Option<Session>>, method: &Method, req: &ImageRequest<'_>) -> Answer {
+    shared_image_reply_with(live, method, req, |target| {
+        super::underlay::read_shared_picture(&target.dir, &target.area, target.layer.as_deref())
+    })
+}
+
+/// Binary response path, deliberately outside the relay's JSON command lock.
+/// Authorize again after the bounded read so a concurrent map switch, undo,
+/// session end, or removed reference cannot release stale bytes.
+fn shared_image_reply_with(
+    live: &Mutex<Option<Session>>,
+    method: &Method,
+    req: &ImageRequest<'_>,
+    read_picture: impl FnOnce(&ImageTarget) -> Result<(Vec<u8>, &'static str)>,
+) -> Answer {
+    if *method != Method::Get {
+        return refuse_image(405, "shared reference images are GET only");
+    }
+    let resolve = || {
+        let live = live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        authorize_image(live.as_ref(), req)
+    };
+    let target = match resolve() {
+        Ok(target) => target,
+        Err((status, why)) => return refuse_image(status, why),
+    };
+    let Ok((picture, mime)) = read_picture(&target) else {
+        return refuse_image(404, "shared reference image unavailable");
+    };
+    match resolve() {
+        Ok(current) if current == target => tiny_http::Response::from_data(picture)
+            .with_header(response_header("Content-Type", mime))
+            .with_header(response_header("Cache-Control", "no-store")),
+        Ok(_) => refuse_image(409, "shared image changed; refresh its snapshot"),
+        Err((status, why)) => refuse_image(status, why),
+    }
+}
+
 pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
     // The upstream persistent canvas API uses hyphenated routes and /api/canvas?name=.
     // The live session API uses slash routes and /api/canvas?session=. Never consume the other API's body.
@@ -249,6 +373,22 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
     }
     if crate::workspace::team() {
         return Some(refuse(403, "shared canvas currently requires the personal local editor"));
+    }
+    if cx.path == "/api/canvas/image" {
+        if !cx.query.as_str().is_empty() {
+            return Some(refuse_image(400, "shared image selectors must be sent in headers"));
+        }
+        return Some(shared_image_reply(
+            &LIVE,
+            &cx.method,
+            &ImageRequest {
+                session: &header(cx, "X-Canvas-Session"),
+                token: &header(cx, "X-Canvas-Token"),
+                area: &header(cx, "X-Canvas-Area"),
+                image: &header(cx, "X-Canvas-Image"),
+                layer: &header(cx, "X-Canvas-Image-Layer"),
+            },
+        ));
     }
     let v = if cx.method == Method::Post {
         let max = if matches!(cx.path, "/api/canvas/start" | "/api/canvas/ack") { super::body_max::AREA } else { super::body_max::FIELDS };
@@ -405,6 +545,159 @@ mod tests {
     fn session() -> Session {
         create(json!({"snapshot":{"name":"test"},"name":"host"})).unwrap().0
     }
+    #[test]
+    fn shared_reference_reads_are_scoped_authenticated_and_read_only() {
+        let root = std::env::temp_dir().join(format!("ls-shared-images-{}", token()));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let host_dir = root.join("host/areas");
+        let guest_dir = root.join("guest/areas");
+        for (dir, area, layer, bytes) in [
+            (&host_dir, "test", Some("scan:A"), b"GIF89ahost".as_slice()),
+            (&host_dir, "test", Some("other"), b"GIF89aunreferenced".as_slice()),
+            (&host_dir, "other", Some("scan:A"), b"GIF89aotherarea".as_slice()),
+            (&host_dir, "test", None, b"GIF89alegacy".as_slice()),
+            (&guest_dir, "test", Some("scan:A"), b"GIF89aguest".as_slice()),
+        ] {
+            let file = super::super::underlay::asset_path(dir, area, layer).unwrap();
+            crate::atomic::write(&file, bytes).unwrap();
+        }
+        let mut s = session();
+        assert_eq!(s.host_areas, crate::workspace::areas_dir());
+        s.host_areas = host_dir.clone();
+        let host_token = s.host.clone();
+        let guest_token = token();
+        s.people.insert(
+            guest_token.clone(),
+            Contributor { id: token(), name: "guest".into(), seen: Instant::now(), presence: json!({}), kind: "human".into() },
+        );
+        let session_id = s.id.clone();
+        let scan = json!({"id":"ref","layerId":"reference","source":{"kind":"underlay","name":"test","layer":"scan:A"}});
+        let legacy = json!({"id":"legacy","layerId":"reference","source":{"kind":"underlay","name":"test"}});
+        s.snapshot["authoringLayers"] = json!({
+            "version":1,"layers":[{"id":"reference"}],"images":[scan.clone(),legacy]
+        });
+        let live = Mutex::new(Some(s));
+        let req = ImageRequest { session: &session_id, token: &guest_token, area: "test", image: "ref", layer: "scan:A" };
+        let read = |req: &ImageRequest<'_>| shared_image_reply(&live, &Method::Get, req);
+        let answer = read(&req);
+        assert_eq!(answer.status_code().0, 200);
+        assert!(answer.headers().iter().any(|h| h.field.equiv("Cache-Control") && h.value.as_str() == "no-store"));
+        assert!(answer.headers().iter().any(|h| h.field.equiv("Content-Type") && h.value.as_str() == "image/gif"));
+        assert_eq!(answer.into_reader().into_inner(), b"GIF89ahost");
+        let host = ImageRequest { token: &host_token, ..req };
+        assert_eq!(read(&host).into_reader().into_inner(), b"GIF89ahost");
+        let legacy = ImageRequest { image: "legacy", layer: "", ..req };
+        assert_eq!(read(&legacy).into_reader().into_inner(), b"GIF89alegacy");
+        for (wrong, status) in [
+            (ImageRequest { token: "", ..req }, 403),
+            (ImageRequest { token: "not-joined", ..req }, 403),
+            (ImageRequest { session: "wrong", ..req }, 409),
+            (ImageRequest { area: "other", ..req }, 409),
+            (ImageRequest { image: "other", layer: "other", ..req }, 404),
+            (ImageRequest { layer: "other", ..req }, 404),
+            (ImageRequest { layer: "", ..req }, 404),
+            (ImageRequest { image: "underlay", layer: "", ..req }, 404),
+            (ImageRequest { area: "../other", ..req }, 400),
+            (ImageRequest { image: "../other", ..req }, 400),
+            (ImageRequest { layer: "../other", ..req }, 400),
+        ] {
+            assert_eq!(read(&wrong).status_code().0, status);
+        }
+        for method in [Method::Put, Method::Delete, Method::Post, Method::Head] {
+            assert_eq!(shared_image_reply(&live, &method, &req).status_code().0, 405);
+            assert_eq!(shared_image_reply(&live, &method, &host).status_code().0, 405);
+        }
+        assert_eq!(read(&req).into_reader().into_inner(), b"GIF89ahost");
+
+        // Queueing does not authorize a new source; only the host's ack does.
+        {
+            let mut guard = live.lock().unwrap();
+            let s = guard.as_mut().unwrap();
+            enqueue(s, "guest", &json!({"op":"remove","command":{"type":"properties"}})).unwrap();
+        }
+        assert_eq!(read(&req).status_code().0, 200);
+        {
+            let mut guard = live.lock().unwrap();
+            let s = guard.as_mut().unwrap();
+            let mut snapshot = s.snapshot.clone();
+            snapshot["authoringLayers"]["images"] = json!([]);
+            acknowledge(s, &json!({"seq":1,"changed":true,"snapshot":snapshot})).unwrap();
+        }
+        assert_eq!(read(&req).status_code().0, 404);
+        {
+            let mut guard = live.lock().unwrap();
+            let s = guard.as_mut().unwrap();
+            enqueue(s, "host", &json!({"op":"undo","command":{"type":"undo"}})).unwrap();
+            let mut snapshot = s.snapshot.clone();
+            snapshot["authoringLayers"]["images"] = json!([scan.clone()]);
+            acknowledge(s, &json!({"seq":2,"changed":true,"snapshot":snapshot})).unwrap();
+        }
+        assert_eq!(read(&req).into_reader().into_inner(), b"GIF89ahost");
+
+        // A malformed or cross-area reference in even an acknowledged snapshot
+        // is not a capability to another source file.
+        for source in [
+            json!({"kind":"underlay","name":"other","layer":"scan:A"}),
+            json!({"kind":"underlay","name":"../other","layer":"scan:A"}),
+            json!({"kind":"underlay","name":"test","layer":"../other"}),
+            json!({"kind":"underlay","name":"test","layer":null}),
+        ] {
+            let mut bad = scan.clone();
+            bad["source"] = source;
+            live.lock().unwrap().as_mut().unwrap().snapshot["authoringLayers"]["images"] = json!([bad]);
+            assert_eq!(read(&req).status_code().0, 404);
+        }
+        let mut scoped = scan.clone();
+        scoped["areaId"] = json!("test");
+        live.lock().unwrap().as_mut().unwrap().snapshot["authoringLayers"]["images"] = json!([scoped]);
+        assert_eq!(read(&req).status_code().0, 404);
+        live.lock().unwrap().as_mut().unwrap().snapshot["authoringLayers"]["images"] = json!([scan.clone(), scan.clone()]);
+        assert_eq!(read(&req).status_code().0, 404);
+        {
+            let mut guard = live.lock().unwrap();
+            let s = guard.as_mut().unwrap();
+            s.snapshot["authoringLayers"]["images"] = json!([scan]);
+            s.seen = Instant::now() - LEASE;
+        }
+        assert_eq!(read(&req).status_code().0, 409);
+        assert_eq!(read(&host).status_code().0, 409); // an image read does not renew the lease
+        *live.lock().unwrap() = None;
+        assert_eq!(read(&req).status_code().0, 409);
+    }
+
+    #[test]
+    fn shared_image_rechecks_authority_after_io_without_holding_session_lock() {
+        let mut s = session();
+        let session_id = s.id.clone();
+        let host_token = s.host.clone();
+        s.snapshot["authoringLayers"] = json!({
+            "version":1,
+            "layers":[{"id":"reference"}],
+            "images":[{"id":"ref","layerId":"reference","source":{"kind":"underlay","name":"test","layer":"scan"}}]
+        });
+        let live = Mutex::new(Some(s));
+        let req = ImageRequest { session: &session_id, token: &host_token, area: "test", image: "ref", layer: "scan" };
+        let answer = shared_image_reply_with(&live, &Method::Get, &req, |target| {
+            assert_eq!(target.area, "test");
+            // Simulate a host map change during the read. try_lock proves that
+            // the relay can advance while the reader owns its detached target.
+            let mut guard = live.try_lock().expect("image I/O must not hold the session lock");
+            let s = guard.as_mut().unwrap();
+            enqueue(s, "host", &json!({"op":"open","command":{"type":"file","action":"open","name":"next"}})).unwrap();
+            acknowledge(s, &json!({"seq":1,"changed":true,"snapshot":{"name":"next"},"patch":{"originals":[]}})).unwrap();
+            Ok((b"GIF89aoldmap".to_vec(), "image/gif"))
+        });
+        assert_eq!(answer.status_code().0, 409);
+        assert!(answer.headers().iter().any(|h| h.field.equiv("Cache-Control") && h.value.as_str() == "no-store"));
+        assert!(!answer.into_reader().into_inner().windows(b"GIF89aoldmap".len()).any(|w| w == b"GIF89aoldmap"));
+    }
+
     #[test]
     fn shared_file_open_keeps_chat_and_refuses_stale_map_inputs() {
         let mut s = session();

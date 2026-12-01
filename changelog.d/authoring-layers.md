@@ -1,0 +1,2 @@
+- Preserve and validate version-1 authoring layer metadata in saved areas, native export headers and editor-export reopen/copy. Retain piece-local layer metadata on canvas cuts and refuse unsupported global projections.
+- Extend the scoped underlay endpoint with an optional stable image asset ID, keeping legacy image bytes separate and retaining upload limits, magic-byte validation, quota and access checks. Manage referenced assets on area copy, replacement and deletion.

@@ -5,8 +5,8 @@
 //! tile edge, and the in-tile crossings too costly for it cut.
 
 use super::{
-    CLIFF_OVERRIDE, FLAT_OVERRIDE, MAT_GRASS, MAT_NONWALK, TILE, WALKABLE_NZ, blocked, flat, height, normal_z, rugged, tile_level, tiles_x,
-    tiles_y, transition,
+    CLIFF_OVERRIDE, FLAT_OVERRIDE, MAT_GRASS, MAT_NONWALK, TILE, WALKABLE_NZ, flat, normal_z, rugged, tile_level, tiles_x, tiles_y,
+    transition,
 };
 use crate::{heightmap, mincut, pathnode, rtin, seams, sim};
 
@@ -22,6 +22,23 @@ pub(crate) struct Walk {
 }
 
 impl Walk {
+    /// This walkmesh with its faces under `z` made non-walkable, and kept so.
+    pub(super) fn shut_below(mut self, z: f32) -> Walk {
+        let low: Vec<bool> = self.faces.iter().map(|(f, _)| f.iter().map(|&v| self.verts[v as usize][2]).sum::<f32>() / 3.0 < z).collect();
+        for ((_, m), &low) in self.faces.iter_mut().zip(&low) {
+            if low {
+                *m = MAT_NONWALK;
+            }
+        }
+        self.locked = low;
+        self
+    }
+
+    /// A walkmesh of these vertices and faces.
+    pub(super) fn new(verts: Vec<[f32; 3]>, faces: Vec<([u32; 3], u32)>) -> Walk {
+        Walk { verts, faces, locked: Vec::new() }
+    }
+
     /// This walkmesh with fewer faces where it is plain (simplify.rs), as the tile's files carry it.
     pub(super) fn simplified(&self) -> Walk {
         let (verts, faces) = super::simplify::walkmesh(&self.verts, &self.faces);
@@ -72,7 +89,12 @@ pub(crate) fn area_plan() -> std::sync::Arc<(Vec<Walk>, Vec<(char, u8)>)> {
     *cache = None;
     let plan: Plan = {
         let t0 = std::time::Instant::now();
-        let kept = kept_tiles();
+        let mut kept = kept_tiles();
+        // Bridges: the deck layer first, for every tile; the tiles not stacked are held as it has them (stack.rs).
+        let view = super::stack::deck_view(&kept);
+        if let Some(v) = &view {
+            v.hold(&mut kept);
+        }
         let mut walks: Vec<Walk> = (0..tiles_x() * tiles_y())
             .map(|i| match &kept[i] {
                 Some((w, ..)) => w.clone(),
@@ -82,7 +104,7 @@ pub(crate) fn area_plan() -> std::sync::Arc<(Vec<Walk>, Vec<(char, u8)>)> {
         if std::env::var_os("LS_TIMING").is_some() {
             eprintln!("  walkmeshes {:.2}s", t0.elapsed().as_secs_f32());
         }
-        let mut nodes = plan_rounds(&mut walks);
+        let mut nodes = plan_rounds_with(&mut walks, &kept);
         // Experimental, opt-in: its cuts are undone by hole filling and it is slow (FINDINGS "Time budget").
         if std::env::var_os("LS_OLD_SEAMS").is_none() && std::env::var_os("LS_UNTANGLE").is_some() {
             nodes = untangle(&mut walks, nodes);
@@ -114,7 +136,9 @@ pub(crate) fn area_plan() -> std::sync::Arc<(Vec<Walk>, Vec<(char, u8)>)> {
             }
         }
         print_path_nodes(&nodes);
-        std::sync::Arc::new((walks, nodes))
+        let plan = std::sync::Arc::new((walks, nodes));
+        super::stack::remember(&plan, view);
+        plan
     };
     *cache = Some((variant, plan.clone()));
     plan
@@ -160,8 +184,12 @@ fn kept_tiles() -> Vec<Option<(Walk, char, u8)>> {
 
 /// Steps 2-4 of `area_plan` until stable; returns the layouts.
 fn plan_rounds(walks: &mut [Walk]) -> Vec<(char, u8)> {
+    plan_rounds_with(walks, &kept_tiles())
+}
+
+/// [`plan_rounds`] with `kept` tiles held as given (walkmesh and path node), the others fitted to them.
+pub(super) fn plan_rounds_with(walks: &mut [Walk], kept: &[Option<(Walk, char, u8)>]) -> Vec<(char, u8)> {
     let old = std::env::var_os("LS_OLD_SEAMS").is_some();
-    let kept = kept_tiles();
     let fixed: Vec<Option<(char, u8)>> = kept.iter().map(|k| k.as_ref().map(|(_, l, o)| (*l, *o))).collect();
     let mut nodes = Vec::new();
     for round in 0..8 {
@@ -174,7 +202,7 @@ fn plan_rounds(walks: &mut [Walk]) -> Vec<(char, u8)> {
                 }
             }
             // A kept tile's walkmesh is the original's: only the rebuilt side of a seam gives way.
-            for (w, k) in walks.iter_mut().zip(&kept) {
+            for (w, k) in walks.iter_mut().zip(kept) {
                 if let Some((orig, ..)) = k {
                     w.faces.clone_from(&orig.faces);
                 }
@@ -454,11 +482,32 @@ fn untangle(walks: &mut Vec<Walk>, mut nodes: Vec<(char, u8)>) -> Vec<(char, u8)
 
 /// One tile's walkmesh on its own (before the edges are reconciled).
 pub(super) fn walkmesh_raw(tx: usize, ty: usize) -> Walk {
+    match super::stack::pressed() {
+        // Bridges: their decks pressed into the ground where they are not a layer of their own (stack.rs).
+        Some(p) => walkmesh_on(tx, ty, &|x, y, step| p.point(x, y, step)),
+        None => walkmesh_on(tx, ty, &super::terrain::walk_point),
+    }
+}
+
+/// [`walkmesh_raw`] of other ground: each point's height and whether it is blocked, as [`super::terrain::walk_point`] gives them
+/// (with a bridge's deck, stack.rs).
+pub(super) fn walkmesh_on(tx: usize, ty: usize, point: &(dyn Fn(f32, f32, f32) -> (f32, bool) + Sync)) -> Walk {
     let n = walk_samples();
     let step = TILE / (n - 1) as f32;
     let (ox, oy) = (tx as f32 * TILE, ty as f32 * TILE);
     let base = tile_level(tx, ty) as f32 * transition();
-    let h = |i: f32, j: f32| height(ox + i * step, oy + j * step);
+    // Each sample's height and whether it is blocked, three samples past the tile's edges (the opening below looks that far): the
+    // ground's, or a walkable top's where one covers it (terrain::on_top).
+    const PAD: usize = 3;
+    let m = n + 2 * PAD;
+    let ground: Vec<(f32, bool)> = (0..m * m)
+        .map(|k| {
+            let (x, y) = (ox + ((k % m) as f32 - PAD as f32) * step, oy + ((k / m) as f32 - PAD as f32) * step);
+            point(x, y, step)
+        })
+        .collect();
+    let at = |i: f32, j: f32| ground[(j as isize + PAD as isize) as usize * m + (i as isize + PAD as isize) as usize];
+    let h = |i: f32, j: f32| at(i, j).0;
     let mut heights = Vec::with_capacity(n * n);
     let mut walkable = Vec::with_capacity(n * n);
     let max_rise = step * (1.0 - WALKABLE_NZ * WALKABLE_NZ).sqrt() / WALKABLE_NZ;
@@ -466,7 +515,7 @@ pub(super) fn walkmesh_raw(tx: usize, ty: usize) -> Walk {
     // Walkable if no neighbour (one sample away, even across the tile edge) is steeper than the slope limit.
     let raw = |fi: f32, fj: f32| -> bool {
         let z = h(fi, fj);
-        !N4.iter().any(|(di, dj)| (h(fi + di, fj + dj) - z).abs() > max_rise) && !blocked(ox + fi * step, oy + fj * step)
+        !N4.iter().any(|(di, dj)| (h(fi + di, fj + dj) - z).abs() > max_rise) && !at(fi, fj).1
     };
     // Morphological opening (erode, then dilate, by one sample): removes bridges and spurs under ~2 samples wide. A one-sample ledge
     // across a cliff is no use to a creature, and sends the engine's in-tile search exploring for millions of steps. Computed on the

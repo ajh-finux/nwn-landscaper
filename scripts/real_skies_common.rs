@@ -127,8 +127,8 @@ pub fn shrink(img: &Rgba, width: u32, height: u32) -> Rgba {
                 }
             }
             let at = (y * width as usize + x) * 4;
-            for k in 0..4 {
-                out.data[at + k] = (sum[k] + 0.5).clamp(0.0, 255.0) as u8;
+            for (k, value) in sum.iter().copied().enumerate() {
+                out.data[at + k] = (value + 0.5).clamp(0.0, 255.0) as u8;
             }
         }
     }

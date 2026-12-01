@@ -8,11 +8,9 @@
 //!   "sun":  { "ambient": "#50504f", "diffuse": "#d6d6d6", "fog": "#bbbbbb", "fogAmount": 7, "shadows": true },
 //!   "moon": { ... },
 //!   "sky": "dusk", "skyRow": 3,
-//!   "water": { "texture": "tds01_water01", "tint": "#c8c8b0", "opacity": 0.9 },
-//!   "ground": "blended", "download": "smaller" }
+//!   "water": { "texture": "tds01_water01", "tint": "#c8c8b0", "opacity": 0.9 } }
 //! ```
-//! `ground` is how tiles of several textures are drawn ([`Ground`]); `download` whether their baked pictures are encoded for a
-//! smaller download ([`smaller_download`]).
+//! An area saved before the Export dialog may also have `ground` and `download` here, which crate::export_settings reads.
 //! `water` is the area's water look ([`water_look`]), each key optional: without it the water is the rural tiles' clear water.
 //! `sky` and `skyRow` are the area's sky (an installed Landscaper sky, else a row of the module's `skyboxes.2da`), which the
 //! export writes as `SkyBox` (crate::skies).
@@ -49,9 +47,9 @@ pub fn apply(are: &mut Struct, a: &Json) -> Result<()> {
     Ok(())
 }
 
-/// How an area's tiles of several library textures are drawn in the game: each baked into its own picture (the default), or
-/// blended by the game's shader from the library textures and a small map a tile (`"ground": "blended"`; a smaller hak and
-/// sharper up close, slower to draw). `LS_BLEND_GROUND` (1 or 0) overrides the area's choice.
+/// How an area's tiles of several library textures are drawn in the game: each baked into its own picture, or blended by the
+/// game's shader from the library textures and a small map a tile (the default: a hak about half the size and sharper up close,
+/// slower to draw). The area chooses in its export settings (crate::export_settings).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ground {
     Baked,
@@ -59,16 +57,6 @@ pub enum Ground {
 }
 
 impl Ground {
-    /// The choice in atmosphere `a`, or the switch's.
-    pub fn of(a: Option<&Json>) -> Ground {
-        match std::env::var("LS_BLEND_GROUND").as_deref() {
-            Ok("1") => return Ground::Blended,
-            Ok("0") => return Ground::Baked,
-            _ => {}
-        }
-        if a.and_then(|a| a["ground"].as_str()) == Some("blended") { Ground::Blended } else { Ground::Baked }
-    }
-
     /// Its word in the area's JSON and the export's report.
     pub fn name(self) -> &'static str {
         match self {
@@ -76,18 +64,6 @@ impl Ground {
             Ground::Blended => "blended",
         }
     }
-}
-
-/// Whether atmosphere `a` asks for a smaller download (`"download": "smaller"`): the tiles' baked pictures encoded so they
-/// compress better (crate::dds::dds_with), for a little softness and a longer export. `LS_RDO` (1 or 0) overrides the area's
-/// choice.
-pub fn smaller_download(a: Option<&Json>) -> bool {
-    match std::env::var("LS_RDO").as_deref() {
-        Ok("1") => return true,
-        Ok("0") => return false,
-        _ => {}
-    }
-    a.and_then(|a| a["download"].as_str()) == Some("smaller")
 }
 
 /// How the area's water is drawn: a game water texture, a tint its colour is multiplied by, and an opacity (1 as the texture has it).
@@ -165,32 +141,6 @@ pub fn read(are: &Struct) -> Json {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn ground_is_baked_unless_the_area_says_blended() {
-        use super::Ground;
-        if std::env::var_os("LS_BLEND_GROUND").is_some() {
-            return; // (the switch overrides every area: nothing to check here)
-        }
-        assert_eq!(Ground::of(None), Ground::Baked);
-        assert_eq!(Ground::of(Some(&serde_json::json!({ "time": "cycle" }))), Ground::Baked);
-        assert_eq!(Ground::of(Some(&serde_json::json!({ "ground": "baked" }))), Ground::Baked);
-        assert_eq!(Ground::of(Some(&serde_json::json!({ "ground": true }))), Ground::Baked, "only the word turns it on");
-        assert_eq!(Ground::of(Some(&serde_json::json!({ "ground": "blended" }))), Ground::Blended);
-        assert_eq!((Ground::Baked.name(), Ground::Blended.name()), ("baked", "blended"));
-    }
-
-    #[test]
-    fn the_download_is_standard_unless_the_area_says_smaller() {
-        use super::smaller_download;
-        if std::env::var_os("LS_RDO").is_some() {
-            return; // (the switch overrides every area)
-        }
-        assert!(!smaller_download(None));
-        assert!(!smaller_download(Some(&serde_json::json!({ "ground": "blended" }))));
-        assert!(!smaller_download(Some(&serde_json::json!({ "download": true }))), "only the word turns it on");
-        assert!(smaller_download(Some(&serde_json::json!({ "download": "smaller" }))));
-    }
-
     #[test]
     fn water_look_is_optional_and_checked() {
         use super::water_look;

@@ -66,9 +66,9 @@ pub(super) fn flat_of(faces: &[&Face], origin: [f32; 3], used: &mut std::collect
         }
         for k in 0..3 {
             let v = [f.p[k].x - origin[0], f.p[k].y - origin[1], f.p[k].z - origin[2]];
-            for a in 0..3 {
-                flat.min[a] = flat.min[a].min(v[a]);
-                flat.max[a] = flat.max[a].max(v[a]);
+            for (a, value) in v.iter().copied().enumerate() {
+                flat.min[a] = flat.min[a].min(value);
+                flat.max[a] = flat.max[a].max(value);
             }
             flat.positions.push(v);
             flat.uvs.push(f.uv[k]);

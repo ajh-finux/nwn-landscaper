@@ -40,10 +40,15 @@
 //! `"haloCuts": [true, false, false, false]` (a canvas's pieces) says which sides (i below 0, past the area, j below 0, past
 //! it) are cuts, ground a player crosses onto: their edge scenery is drawn as sharp as the area.
 //!
+//! Bridges, optional: `"bridges": [{ "from": [16, 25], "to": [44, 25], "width": 4, "deck": 8 }]`, decks (area metres) a creature
+//! walks over while others walk under them, for NWNX WalkLayers (generator/stack.rs). `from` and `to` are the middles of its ends,
+//! on the ground it joins; `deck` its height, else each end's ground height (a deck sloping between them).
+//!
 //! Tag prefix, optional: `"tagPrefix": "rivl"`, what the tags the engine gives start with (entrance doors `<prefix>_ent<id>`,
 //! object-mode placeables `<prefix>_p<id>`) in place of the area's name: a canvas's pieces share the canvas's, so a re-cut that moves
 //! a door into another piece keeps its tag.
 
+use crate::export_settings::DeepWater;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
@@ -73,6 +78,66 @@ pub struct Entrance {
     pub rock: Option<String>,
     /// The tag of the door it leads to (another entrance's, in the same module); unset: linked in the toolset, if at all.
     pub link: Option<String>,
+}
+
+/// A bridge's deck (see the module comment): the middles of its ends, its width, and its height at each end (m).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bridge {
+    pub from: [f32; 2],
+    pub to: [f32; 2],
+    pub width: f32,
+    /// Its height at `from` and at `to`.
+    pub z: [f32; 2],
+}
+
+impl Bridge {
+    /// The deck's height at area point (x, y), if the deck is over it.
+    pub fn deck_at(&self, x: f32, y: f32) -> Option<f32> {
+        let (dx, dy) = (self.to[0] - self.from[0], self.to[1] - self.from[1]);
+        let len = (dx * dx + dy * dy).sqrt();
+        let (px, py) = (x - self.from[0], y - self.from[1]);
+        let along = (px * dx + py * dy) / len;
+        let across = (px * dy - py * dx) / len;
+        ((0.0..=len).contains(&along) && across.abs() <= self.width / 2.0).then(|| self.z[0] + (self.z[1] - self.z[0]) * along / len)
+    }
+
+    /// The deck's outline, anticlockwise: (x, y) and its height.
+    pub fn outline(&self) -> [[f32; 3]; 4] {
+        let (dx, dy) = (self.to[0] - self.from[0], self.to[1] - self.from[1]);
+        let len = (dx * dx + dy * dy).sqrt();
+        let (nx, ny) = (-dy / len * self.width / 2.0, dx / len * self.width / 2.0);
+        let [a, b] = self.z;
+        [
+            [self.from[0] - nx, self.from[1] - ny, a],
+            [self.to[0] - nx, self.to[1] - ny, b],
+            [self.to[0] + nx, self.to[1] + ny, b],
+            [self.from[0] + nx, self.from[1] + ny, a],
+        ]
+    }
+}
+
+/// The area's bridges in `j` (see the module comment), their heights from `at` (the ground) where not given.
+fn bridges_of(j: &serde_json::Value, at: impl Fn(f32, f32) -> f32) -> Result<Vec<Bridge>> {
+    let Some(list) = j.as_array() else { return Ok(Vec::new()) };
+    list.iter()
+        .enumerate()
+        .map(|(k, b)| {
+            let pt = |key: &str| -> Option<[f32; 2]> {
+                let a = b[key].as_array().filter(|a| a.len() == 2)?;
+                Some([a[0].as_f64()? as f32, a[1].as_f64()? as f32])
+            };
+            let (from, to) = (pt("from"), pt("to"));
+            let (Some(from), Some(to)) = (from, to) else { bail!("bridge {k}: from and to are [x, y]") };
+            let width = b["width"].as_f64().unwrap_or(4.0) as f32;
+            let len = ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt();
+            anyhow::ensure!(len >= 1.0 && (1.5..=10.0).contains(&width), "bridge {k}: at least 1 m long and 1.5 to 10 m wide");
+            let z = match b["deck"].as_f64() {
+                Some(z) => [z as f32; 2],
+                None => [at(from[0], from[1]), at(to[0], to[1])],
+            };
+            Ok(Bridge { from, to, width, z })
+        })
+        .collect()
 }
 
 /// The most an entrance's id may be (its door's tag, `<area>_ent<id>`, stays within the game's 32 characters).
@@ -158,6 +223,9 @@ pub struct Object {
     pub appearance: Option<u32>,
     /// The editor's number for it: its tag in object mode (`<area>_p<id>`).
     pub id: Option<u32>,
+    /// A walkable top: its surfaces go into the tile walkmesh with this surfacemat.2da row (walk sounds), so it can be walked on.
+    /// Baked objects only. None: it only blocks.
+    pub top: Option<u32>,
 }
 
 /// An area as the editor saved it: its ground, paint, water and what stands on it. The generator reads the loaded one ([`current`]).
@@ -188,6 +256,8 @@ pub struct Heightmap {
     pub entrances: Vec<Entrance>,
     /// Placeables baked in, from the editor.
     pub objects: Vec<Object>,
+    /// Bridges over lower ground (see the module comment).
+    pub bridges: Vec<Bridge>,
     /// Particle placements baked into the tiles (see `ambience`).
     pub ambience: Vec<crate::ambience::Placement>,
     /// A cave or an interior: no sky; rock tops at `roof` and above are void (drawn black).
@@ -207,6 +277,8 @@ pub struct Heightmap {
     pub shadow: Option<f32>,
     /// The editor's light and fog (see `atmosphere`), if set.
     pub atmosphere: Option<serde_json::Value>,
+    /// The area's export settings (see `export_settings`), if set.
+    pub export: Option<serde_json::Value>,
     /// Creatures, doors, triggers, waypoints, sounds... the editor placed (see `things`).
     pub things: Vec<crate::things::Thing>,
     /// The area's own settings (see `settings`), if set.
@@ -221,6 +293,8 @@ pub struct Heightmap {
     pub serial: u64,
     /// Each sample's normal ([`Heightmap::sample_normal`]), the halo's included, made on first use.
     pub(crate) normals: std::sync::OnceLock<Vec<[f32; 3]>>,
+    /// Its export settings' [`deep_water`](crate::export_settings::Settings::deep_water), read on first use.
+    pub(crate) walk_deep: std::sync::OnceLock<DeepWater>,
 }
 
 /// The most tiles a halo reaches beyond the area: the game client's scene covers 5 cells around an area, and edge scenery past
@@ -303,6 +377,27 @@ pub fn deep_water(x: f32, y: f32, shallow: f32) -> bool {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .is_some_and(|h| h.water_at(x, y).is_some_and(|l| l - h.at(x, y) > shallow))
+}
+
+/// Whether the loaded area's deep water is walked ground ([`crate::export_settings::Settings::deep_water`]).
+pub fn walks_deep_water() -> bool {
+    CURRENT.read().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().is_some_and(|h| h.deep_water() != DeepWater::Blocked)
+}
+
+/// How far under the water's surface a swimmer's walkmesh lies (m), where the bed is deeper. Swim animations hold the body about
+/// 0.6 to 0.7 m over the ground the creature stands on (a common pack's root sits at z 0.60 to 0.71), so a walkmesh this far
+/// down keeps the head and shoulders out of the water; on the bed, a swimmer is under it.
+pub const SWIM_DEPTH: f32 = 0.9;
+
+/// The loaded area's walk height at (x, y) when its deep water is walked at swimming depth ([`Heightmap::swim_at`]); None
+/// otherwise or with no terrain.
+pub fn swim_height(x: f32, y: f32) -> Option<f32> {
+    CURRENT
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|h| !h.water.is_empty() && h.deep_water() == DeepWater::Swim)
+        .map(|h| h.swim_at(x, y))
 }
 
 /// Reads the terrain `json_path` (see the module comment) and makes it the loaded one ([`current`]).
@@ -443,7 +538,7 @@ pub(crate) fn read(json_path: &Path) -> Result<Arc<Heightmap>> {
     );
     // (a bad water look stops the check and the export here, naming it)
     crate::atmosphere::water_look(j.get("atmosphere").filter(|a| a.is_object()))?;
-    let hm = Arc::new(Heightmap {
+    let mut hm = Heightmap {
         name,
         tiles,
         tiles_y,
@@ -455,6 +550,7 @@ pub(crate) fn read(json_path: &Path) -> Result<Arc<Heightmap>> {
         palette,
         blend,
         atmosphere: j.get("atmosphere").filter(|a| a.is_object()).cloned(),
+        export: j.get("export").filter(|a| a.is_object()).cloned(),
         things: j["things"]
             .as_array()
             .map(|l| l.iter().map(|t| crate::things::Thing::parse(t).map_err(anyhow::Error::msg)).collect::<Result<Vec<_>>>())
@@ -486,6 +582,7 @@ pub(crate) fn read(json_path: &Path) -> Result<Arc<Heightmap>> {
                         baked: o["baked"].as_bool().unwrap_or(true),
                         appearance: o["appearance"].as_u64().map(|v| v as u32),
                         id: o["id"].as_u64().map(|v| v as u32),
+                        top: o["walkTop"].as_bool().unwrap_or(false).then(|| surface_row(o["walkSurface"].as_str())),
                     })
                 })
                 .collect()
@@ -495,7 +592,11 @@ pub(crate) fn read(json_path: &Path) -> Result<Arc<Heightmap>> {
         tag_prefix,
         serial: SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         normals: Default::default(),
-    });
+        walk_deep: Default::default(),
+        bridges: Vec::new(),
+    };
+    hm.bridges = bridges_of(&j["bridges"], |x, y| hm.at(x, y))?;
+    let hm = Arc::new(hm);
     in_range(&hm)?;
     Ok(hm)
 }
@@ -700,6 +801,15 @@ pub fn chasm_of(list: &serde_json::Value, samples: usize) -> Result<Vec<bool>> {
 /// The last row of `lightcolor.2da` a tile's main light may take (`TILE_MAIN_LIGHT_COLOR_ORANGE`).
 pub const MAX_LIGHT: u64 = 31;
 
+/// The walk surfaces a walkable top can have (`walkSurface`), by name, and their surfacemat.2da rows.
+pub const WALK_SURFACES: [(&str, u32); 8] =
+    [("stone", 4), ("wood", 5), ("dirt", 1), ("grass", 3), ("carpet", 9), ("metal", 10), ("sand", 20), ("snow", 19)];
+
+/// The surfacemat.2da row of walk surface `name` (stone when none or unknown).
+pub fn surface_row(name: Option<&str>) -> u32 {
+    WALK_SURFACES.iter().find(|(n, _)| Some(*n) == name).map_or(4, |(_, r)| *r)
+}
+
 /// The tile lights of a header's `lights` list (a `[light1, light2]` pair for each of `tiles` tiles; null or missing: none, and
 /// none when every one is black).
 pub fn lights_of(list: &serde_json::Value, tiles: usize) -> Result<Vec<[u8; 2]>> {
@@ -803,14 +913,19 @@ fn upright_axis(u: f32, spacing: f32, step: f32, h: impl Fn(f32) -> f32) -> (f32
 }
 
 impl Heightmap {
-    /// How its tiles of several textures are drawn in the game ([`crate::atmosphere::Ground`]).
-    pub fn ground(&self) -> crate::atmosphere::Ground {
-        crate::atmosphere::Ground::of(self.atmosphere.as_ref())
+    /// Its export settings, the debugging switches applied ([`crate::export_settings`]).
+    pub fn export_settings(&self) -> crate::export_settings::Settings {
+        crate::export_settings::Settings::of(self.export.as_ref(), self.atmosphere.as_ref())
     }
 
-    /// Whether its baked pictures are encoded for a smaller download ([`crate::atmosphere::smaller_download`]).
+    /// How its tiles of several textures are drawn in the game ([`crate::atmosphere::Ground`]).
+    pub fn ground(&self) -> crate::atmosphere::Ground {
+        self.export_settings().ground
+    }
+
+    /// Whether its baked pictures are encoded for a smaller download.
     pub fn smaller_download(&self) -> bool {
-        crate::atmosphere::smaller_download(self.atmosphere.as_ref())
+        self.export_settings().smaller_download
     }
 
     /// The grids samples are read from: the halo's when there is one, else the area's.
@@ -955,6 +1070,21 @@ impl Heightmap {
     pub fn at(&self, x: f32, y: f32) -> f32 {
         let g = self.grids();
         self.bilinear(&g, x, y, |k| g.data[k])
+    }
+
+    /// The swimmer's walk height at area coordinates: each sample [`SWIM_DEPTH`] under its water's surface or its ground, whichever
+    /// is higher, bilinear between them, so it meets the bank and a step between water levels as a slope, never a gap.
+    pub fn swim_at(&self, x: f32, y: f32) -> f32 {
+        let g = self.grids();
+        self.bilinear(&g, x, y, |k| match g.water.get(k) {
+            Some(l) if !l.is_nan() => g.data[k].max(l - SWIM_DEPTH),
+            _ => g.data[k],
+        })
+    }
+
+    /// How its deep water is walked ([`crate::export_settings::Settings::deep_water`]).
+    pub fn deep_water(&self) -> DeepWater {
+        *self.walk_deep.get_or_init(|| self.export_settings().deep_water)
     }
 
     /// Where a render mesh of vertices `step` metres apart puts its vertex for area point (x, y), and the point whose paint its
@@ -1293,6 +1423,23 @@ mod tests {
     }
 
     #[test]
+    fn a_swimmer_walks_swim_depth_under_the_surface_or_on_higher_ground_with_no_step() {
+        // Each row: a bed at 0 m, 2 m, then dry ground at 3 m; water at 2.5 m over the first two samples.
+        let nan = f32::NAN;
+        let hm = Heightmap { data: [0.0, 2.0, 3.0].repeat(3), water: [2.5, 2.5, nan].repeat(3), ..plain() };
+        let s = |x: f32| hm.swim_at(x, 5.0);
+        assert!((s(0.0) - (2.5 - SWIM_DEPTH)).abs() < 1e-6, "deep: swim depth under the surface");
+        assert!((s(5.0) - 2.0).abs() < 1e-6, "shallower than swim depth: the bed");
+        assert!((s(10.0) - 3.0).abs() < 1e-6, "dry: the ground");
+        // Bilinear between the samples, so no gap or step at the change-over.
+        assert!((s(2.5) - (1.6 + 2.0) / 2.0).abs() < 1e-6);
+        assert!((0..=100).map(|k| s(k as f32 * 0.1)).collect::<Vec<_>>().windows(2).all(|w| (w[1] - w[0]).abs() < 0.03));
+        // With no water, the ground itself.
+        let dry = Heightmap { data: [0.0, 2.0, 3.0].repeat(3), ..plain() };
+        assert_eq!(dry.swim_at(2.5, 5.0), dry.at(2.5, 5.0));
+    }
+
+    #[test]
     fn bilinear_at_grid_points_and_between() {
         let hm = Heightmap {
             name: "t".into(),
@@ -1306,6 +1453,7 @@ mod tests {
             blend: vec![],
             palette: vec![],
             atmosphere: None,
+            export: None,
             things: vec![],
             settings: None,
             originals: None,
@@ -1324,6 +1472,8 @@ mod tests {
             halo: None,
             tag_prefix: String::new(),
             normals: Default::default(),
+            walk_deep: Default::default(),
+            bridges: Vec::new(),
         };
         assert_eq!(hm.at(10.0, 0.0), 1.0);
         assert_eq!(hm.at(5.0, 0.0), 0.5);
@@ -1402,6 +1552,7 @@ mod tests {
             blend: vec![],
             palette: vec![],
             atmosphere: None,
+            export: None,
             things: vec![],
             settings: None,
             originals: None,
@@ -1420,6 +1571,8 @@ mod tests {
             halo: None,
             tag_prefix: String::new(),
             normals: Default::default(),
+            walk_deep: Default::default(),
+            bridges: Vec::new(),
         }
     }
 

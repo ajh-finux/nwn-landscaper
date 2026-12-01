@@ -107,6 +107,8 @@ nav:
       - Export: handbook/export.md
       - Publish and teams: handbook/publish.md
       - Canvases: handbook/canvases.md
+      - Share live: handbook/share-live.md
+      - An AI in the session: handbook/mcp.md
       - The whole path: BUILDER-WORKFLOW.md
   - Showcase: showcase.md
   - Running it:
@@ -128,3 +130,4 @@ nav:
       - Blended ground: DESIGN-blend-ground.md
       - The director's line: DESIGN-director-line.md
       - Normal maps for the ground: DESIGN-normal-maps.md
+      - Shared editing: DESIGN-shared-editing.md

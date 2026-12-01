@@ -360,6 +360,8 @@ pub(super) fn export_request(query: &str, body: &[u8], check: bool) -> Result<se
         samples * 4,
         body.len()
     );
+    // Validate before the optional metadata allowlist can discard an explicit null.
+    crate::editor_area::validate_authoring_layers(extra.get("authoringLayers"))?;
     let palette: Vec<String> = match extra.get("palette").filter(|p| !p.is_null()) {
         Some(p) => serde_json::from_value(p.clone()).context("palette: a list of texture ids")?,
         None => Vec::new(),
@@ -401,10 +403,22 @@ pub(super) fn export_request(query: &str, body: &[u8], check: bool) -> Result<se
     if let Some(objects) = extra.get("objects") {
         header["objects"] = objects.clone();
     }
-    // The things the editor placed (creatures, triggers...) and the area's own settings and its particles.
-    for key in
-        ["things", "settings", "originals", "ambience", "groups", "editorThings", "paintCurves", "nextObjectId", "nextThingId", "created"]
-    {
+    // Preserve the editor's authoring metadata as well as upstream export settings and bridges.
+    for key in [
+        "things",
+        "settings",
+        "originals",
+        "ambience",
+        "groups",
+        "editorThings",
+        "paintCurves",
+        "nextObjectId",
+        "nextThingId",
+        "created",
+        "authoringLayers",
+        "export",
+        "bridges",
+    ] {
         if let Some(v) = extra.get(key).filter(|v| !v.is_null()) {
             header[key] = v.clone();
         }
@@ -441,6 +455,7 @@ pub(super) fn export_area(
     imports: &[String],
     check: bool,
 ) -> Result<serde_json::Value> {
+    crate::editor_area::validate_authoring_layers(header.get("authoringLayers"))?;
     // On a team server: a new area can't take an existing area's name, and
     // anything built from an existing area needs the assignment to stand.
     guard_new_name(name)?;
@@ -661,6 +676,7 @@ fn previous_heights(dir: &Path, name: &str) -> Option<crate::heightmap::Heightma
         blend: Vec::new(),
         palette: Vec::new(),
         atmosphere: None,
+        export: None,
         things: Vec::new(),
         settings: None,
         originals: None,
@@ -679,6 +695,8 @@ fn previous_heights(dir: &Path, name: &str) -> Option<crate::heightmap::Heightma
         halo: None,
         tag_prefix: name.to_string(),
         normals: Default::default(),
+        walk_deep: Default::default(),
+        bridges: Vec::new(),
     })
 }
 
@@ -935,5 +953,20 @@ mod tests {
         let names = ["area.f32", "area.hak", "area.json", "area.materials"];
         assert_eq!(contents(&dir), names.map(|n| (n.to_string(), "new".to_string())));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod authoring_layer_tests {
+    use super::*;
+
+    #[test]
+    fn direct_export_refuses_invalid_envelopes_before_writing() {
+        for invalid in [serde_json::Value::Null, serde_json::json!({"version":2}), serde_json::json!({"version":1,"layers":{}})] {
+            let mut body = vec![0u8; 49 * 49 * 5];
+            body.extend(serde_json::to_vec(&serde_json::json!({"authoringLayers":invalid})).unwrap());
+            let error = export_request("name=layerbad&tiles=3", &body, true).unwrap_err();
+            assert!(error.to_string().contains("authoringLayers"), "{error}");
+        }
     }
 }

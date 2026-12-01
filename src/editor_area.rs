@@ -213,6 +213,30 @@ fn raw(text: &str) -> Raw {
     RawValue::from_string(text.to_string()).expect("JSON")
 }
 
+/// The bodies of water `list` with an id each, as `Area.giveWaterIds` gives one to a body saved without: the next after the
+/// highest, in the list's order. Each body's text stays as it was but for the id added at its end.
+fn water_ids(list: Raw) -> Raw {
+    let Ok(bodies) = serde_json::from_str::<Vec<Raw>>(list.get()) else { return list };
+    let id_of = |b: &Raw| serde_json::from_str::<Value>(b.get()).ok().and_then(|v| v["id"].as_i64());
+    if bodies.iter().all(|b| id_of(b).is_some()) {
+        return list;
+    }
+    let mut top = bodies.iter().filter_map(id_of).max().unwrap_or(0).max(0);
+    let texts: Vec<String> = bodies
+        .iter()
+        .map(|b| match id_of(b) {
+            Some(_) => b.get().to_string(),
+            None => {
+                top += 1;
+                let t = b.get().trim_end();
+                let open = t.trim_end_matches('}').trim_end();
+                format!("{open}{}\"id\":{top}}}", if open.ends_with('{') { "" } else { "," })
+            }
+        })
+        .collect();
+    raw(&format!("[{}]", texts.join(",")))
+}
+
 /// `v` written as JSON kept as text.
 fn raw_of(v: &impl serde::Serialize) -> Raw {
     serde_json::value::to_raw_value(v).expect("JSON")
@@ -228,10 +252,116 @@ fn objects_of(v: Option<&Raw>) -> Option<Vec<RawMap>> {
     serde_json::from_str(v?.get()).ok()
 }
 
+/// Stable ASCII token shared with the authoring model (also used for image asset IDs).
+pub(crate) fn layer_token(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+}
+
+/// Bound and validate the additive envelope without normalising it or inspecting lazy entity arrays.
+/// Entity ownership/geometry is the editor's responsibility; native export only carries metadata.
+pub(crate) fn validate_authoring_layers(value: Option<&Value>) -> Result<()> {
+    use std::collections::HashSet;
+    let Some(v) = value else { return Ok(()) };
+    ensure!(v.is_object() && v["version"].as_f64() == Some(1.0), "authoringLayers: unsupported or missing version");
+    // Limit aggregate size, not just the number of entries (properties and extensions are open JSON).
+    ensure!(serde_json::to_vec(v)?.len() <= 8 * 1024 * 1024, "authoringLayers: exceeds 8 MiB");
+    let layers = v["layers"].as_array().context("authoringLayers.layers must be an array")?;
+    let assignments = v["assignments"].as_array().context("authoringLayers.assignments must be an array")?;
+    let images = v["images"].as_array().context("authoringLayers.images must be an array")?;
+    ensure!(layers.len() <= 1024 && assignments.len() <= 250_000 && images.len() <= 4096, "authoringLayers: too many records");
+    ensure!(v["extensions"].is_object(), "authoringLayers.extensions must be an object");
+    fn bounded(v: &Value, depth: usize, count: &mut usize) -> Result<()> {
+        *count += 1;
+        ensure!(*count <= 2_000_000 && depth <= 32, "authoringLayers: JSON exceeds limit");
+        match v {
+            Value::String(s) => ensure!(s.encode_utf16().count() <= 65536, "authoringLayers: string too long"),
+            Value::Array(a) => {
+                for child in a {
+                    bounded(child, depth + 1, count)?;
+                }
+            }
+            Value::Object(o) => {
+                for (k, child) in o {
+                    ensure!(
+                        k.encode_utf16().count() <= 1024 && !matches!(k.as_str(), "__proto__" | "constructor" | "prototype"),
+                        "authoringLayers: unsafe key"
+                    );
+                    bounded(child, depth + 1, count)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    bounded(v, 0, &mut 0)?;
+    let token = |v: &Value| v.as_str().is_some_and(layer_token);
+    let finite = |v: &Value| v.as_f64().is_some_and(f64::is_finite);
+    let area = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 1024);
+    let safe_integer = |v: &Value| v.as_f64().is_some_and(|n| n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0);
+    let entity_id = |v: &Value| area(v) || safe_integer(v);
+    let mut ids = HashSet::new();
+    for l in layers {
+        ensure!(l.is_object() && token(&l["id"]) && token(&l["kind"]), "authoringLayers: invalid layer id/kind");
+        ensure!(ids.insert(l["id"].as_str().unwrap()), "authoringLayers: duplicate layer id");
+        ensure!(
+            l["name"].as_str().is_some_and(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 256),
+            "authoringLayers: invalid layer name"
+        );
+        ensure!(safe_integer(&l["order"]), "authoringLayers: invalid order");
+        ensure!(
+            ["visible", "locked", "enabled"].iter().all(|k| l[*k].is_boolean())
+                && l["opacity"].as_f64().is_some_and(|n| (0.0..=1.0).contains(&n))
+                && l["properties"].is_object()
+                && l["properties"].get("weight").is_none_or(|v| v.as_f64().is_some_and(|n| (0.0..=1.0).contains(&n))),
+            "authoringLayers: invalid layer properties"
+        );
+    }
+    ensure!(["base", "roads", "water", "objects"].iter().all(|id| ids.contains(id)), "authoringLayers: missing default layer");
+    let mut seen = HashSet::new();
+    for a in assignments {
+        let collection = a["collection"].as_str().unwrap_or_default();
+        ensure!(
+            matches!(collection, "paintCurves" | "objects" | "things" | "originals" | "routes")
+                && entity_id(&a["id"])
+                && a.get("areaId").is_none_or(area)
+                && a["layerId"].as_str().is_some_and(|id| ids.contains(id)),
+            "authoringLayers: invalid assignment"
+        );
+        // JSON encoding keeps numeric and string IDs distinct, including delimiters inside strings.
+        let id = a["id"].as_f64().map_or_else(|| a["id"].clone(), |n| json!(n as i64));
+        ensure!(seen.insert(serde_json::to_string(&json!([collection, id, a["areaId"]]))?), "authoringLayers: duplicate assignment");
+    }
+    seen.clear();
+    for i in images {
+        let source = &i["source"];
+        ensure!(
+            token(&i["id"]) && i.get("areaId").is_none_or(area) && i["layerId"].as_str().is_some_and(|id| ids.contains(id)),
+            "authoringLayers: invalid image identity"
+        );
+        ensure!(seen.insert(serde_json::to_string(&json!([i["id"], i["areaId"]]))?), "authoringLayers: duplicate image");
+        ensure!(
+            source["kind"] == "underlay"
+                && source["name"].as_str().is_some_and(|s| !s.is_empty()
+                    && s.len() <= 9
+                    && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
+                && source.get("layer").is_none_or(token),
+            "authoringLayers: invalid image source"
+        );
+        ensure!(
+            ["x", "y", "w", "h", "angle"].iter().all(|k| finite(&i[*k]))
+                && i["w"].as_f64().is_some_and(|n| n > 0.0)
+                && i["h"].as_f64().is_some_and(|n| n > 0.0),
+            "authoringLayers: invalid image transform"
+        );
+    }
+    Ok(())
+}
+
 /// The editor's request for `text`, an area file as the editor saves it.
 pub(crate) fn request(text: &str) -> Result<Request> {
     let o: Value = serde_json::from_str(text).context("the area file isn't JSON")?;
     let r: RawMap = serde_json::from_str(text).context("the area file isn't a JSON object")?;
+    validate_authoring_layers(o.get("authoringLayers"))?;
     let b64 = base64::engine::general_purpose::STANDARD;
     let name = o["name"].as_str().context("the area file has no name")?;
     let tiles = o["tiles"].as_u64().context("the area file has no tiles")? as usize;
@@ -268,16 +398,36 @@ pub(crate) fn request(text: &str) -> Result<Request> {
         if truthy(&o["water"]) { objects_of(r.get("water")).into_iter().flatten().filter_map(|b| body_of(&b)).collect() } else { vec![] };
 
     let area = Area { nx, ny, heights, materials, blend, chasm, water };
+    // The band and whether it is still its first fill (`Band.shaped`).
     let band = (!enclosed).then(|| {
         let saved = Band::from_json(&o["band"], r.get("band"), &area, palette_len);
         // (A band saved whole as the first fill left it, before the fill was eased or after, is the fill: nobody shaped it.)
         let saved = saved.filter(|b| !(b.legacy && b.same(&Band::extruded(&area), &area)));
-        saved.unwrap_or_else(|| Band::fill(&area))
+        match saved {
+            Some(b) => {
+                let filled = o["band"]["filled"] == true || (b.legacy && b.same(&Band::fill(&area), &area));
+                (b, filled)
+            }
+            None => (Band::fill(&area), true),
+        }
     });
+    // An import's band nobody shaped, with nothing standing on it, stays out unless the edge scenery is rebuilt
+    // (`exportsettings.js` bandSent).
+    let import = |id: &Value| id.as_str().is_some_and(|m| m.starts_with("@import:"));
+    let objects = o["objects"].as_array().map_or(&[][..], Vec::as_slice);
+    let imported = o["palette"].as_array().is_some_and(|p| p.iter().any(import)) || objects.iter().any(|x| import(&x["model"]));
+    let (w, h) = ((tiles * PER_TILE) as f64 * SPACING, (tiles_y * PER_TILE) as f64 * SPACING);
+    let on_band = objects.iter().any(|x| {
+        let (ox, oy) = (x["x"].as_f64().unwrap_or(0.0), x["y"].as_f64().unwrap_or(0.0));
+        ox < 0.0 || oy < 0.0 || ox > w || oy > h
+    });
+    // (Rebuilding the edge scenery of an import builds it on the band: its edge tiles are rebuilt to draw it.)
+    let rebuild_edge = matches!(o["export"]["edge"].as_str(), Some("build" | "built"));
+    let band = band.and_then(|(b, filled)| (!imported || !filled || on_band || rebuild_edge).then_some(b));
 
     let mut extra = RawMap::default();
     extra.insert("palette", palette);
-    extra.insert("water", if truthy(&o["water"]) { r.get("water").cloned().unwrap_or_else(|| raw("[]")) } else { raw("[]") });
+    extra.insert("water", if truthy(&o["water"]) { r.get("water").cloned().map_or_else(|| raw("[]"), water_ids) } else { raw("[]") });
     extra.insert("chasm", raw_of(&area.chasm_runs()));
     let lights = lights.map(|l| l.as_array().into_iter().flatten().map(|p| json!([p[0], p[1]])).collect::<Vec<_>>());
     extra.insert("lights", raw_of(&lights));
@@ -292,7 +442,7 @@ pub(crate) fn request(text: &str) -> Result<Request> {
     extra.insert("originals", originals(&o["originals"], r.get("originals")));
     // The bake uses the filtered things above; reopening an editor export needs the unfiltered editor records and stable ids.
     // Keep this metadata as JSON, without translating curve anchors, paint runs or group member identities into the halo grid.
-    for key in ["groups", "paintCurves", "nextObjectId", "nextThingId", "created"] {
+    for key in ["groups", "paintCurves", "nextObjectId", "nextThingId", "created", "authoringLayers"] {
         if let Some(v) = r.get(key).filter(|v| v.get().trim() != "null") {
             extra.insert(key, v.clone());
         }
@@ -312,6 +462,18 @@ pub(crate) fn request(text: &str) -> Result<Request> {
         })
         .collect();
     extra.insert("ambience", if ambience.is_empty() { raw("null") } else { raw_of(&ambience) });
+    // Bridges (WalkLayers), as saved: no editor tool makes them yet.
+    if o["bridges"].is_array()
+        && let Some(b) = r.get("bridges")
+    {
+        extra.insert("bridges", b.clone());
+    }
+    // The export settings as saved; none when never chosen (crate::export_settings reads an older area's from its atmosphere).
+    if o["export"].is_object()
+        && let Some(e) = r.get("export")
+    {
+        extra.insert("export", e.clone());
+    }
 
     let (heights, paint, blend) = match &band {
         Some(b) => {
@@ -333,12 +495,13 @@ pub(crate) fn request(text: &str) -> Result<Request> {
 
     // (numbers as the file writes them, as the editor's query has them)
     let number = |k: &str| r.get(k).filter(|v| exact(Some(v)).is_some()).map(|v| v.get().trim().to_string());
-    let mut query = vec![
-        ("name", name.to_string()),
-        ("tiles", tiles.to_string()),
-        ("tilesY", tiles_y.to_string()),
-        ("shadow", number("shadow").unwrap_or_else(|| "0.6".into())),
-    ];
+    let mut query = vec![("name", name.to_string()), ("tiles", tiles.to_string()), ("tilesY", tiles_y.to_string())];
+    // (An import's file sets none: `Area.fromJSON` leaves it unset, and the editor sends none.)
+    match number("shadow") {
+        Some(v) => query.push(("shadow", v)),
+        None if imported => {}
+        None => query.push(("shadow", "0.6".into())),
+    }
     if let Some(b) = &band {
         query.push(("halo", b.n.to_string()));
     }
@@ -896,6 +1059,108 @@ mod tests {
         assert!(j["things"][0].get("label").is_none() && j["things"][0].get("fields").is_none());
         assert_eq!(j["chasm"], Value::Null);
         assert_eq!(j["lights"], Value::Null);
+        assert!(j.get("export").is_none(), "no export settings chosen: none sent, as the editor sends none");
+    }
+
+    #[test]
+    fn water_saved_without_ids_gets_them_as_the_editor_gives_them() {
+        let ids = |w: &str| -> Vec<Value> {
+            let v: Value = serde_json::from_str(water_ids(raw(w)).get()).unwrap();
+            v.as_array().unwrap().iter().map(|b| b["id"].clone()).collect()
+        };
+        assert_eq!(ids(r#"[{"i":1,"j":2,"level":3.5},{"i":4,"j":5,"level":1}]"#), [json!(1), json!(2)]);
+        assert_eq!(ids(r#"[{"i":1,"j":2,"level":3,"id":4},{"i":4,"j":5,"level":1}]"#), [json!(4), json!(5)], "past the highest");
+        assert_eq!(water_ids(raw(r#"[{"id":2,"level":1.10}]"#)).get(), r#"[{"id":2,"level":1.10}]"#, "with ids: byte for byte");
+        assert_eq!(water_ids(raw(r#"[{"level":1.10}]"#)).get(), r#"[{"level":1.10,"id":1}]"#);
+    }
+
+    #[test]
+    fn an_areas_export_settings_go_as_saved() {
+        let e = json!({ "ground": "blended", "download": "standard", "edge": "none", "tiles": "keep", "picture": 1024 });
+        let r = request(&saved(json!({ "export": e })).to_string()).unwrap();
+        let w = 49 + 160;
+        assert_eq!(split(&r, w * w).2["export"], e);
+    }
+
+    #[test]
+    fn an_imports_band_goes_only_when_shaped_or_stood_on_and_its_shadow_only_when_set() {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let import = |extra: Value| {
+            let mut o = saved(json!({ "palette": ["@import:t"], "shadow": null }));
+            for (k, v) in extra.as_object().into_iter().flatten() {
+                o[k] = v.clone();
+            }
+            request(&o.to_string()).unwrap()
+        };
+        // Untouched: the area alone, as the import recorded it (keep.rs), and no shadow strength.
+        let r = import(json!({}));
+        assert_eq!(r.query, "name=t&tiles=3&tilesY=3&module=mod1");
+        assert_eq!(split(&r, 49 * 49).0.len(), 49 * 49 * 4);
+        // A band someone shaped (saved whole, flat at 0: neither fill), or something standing past the edge: the band goes.
+        let w = 49 + 160;
+        let shaped = json!({ "n": 80, "heights": b64.encode(vec![0u8; w * w * 4]), "materials": b64.encode(vec![0u8; w * w]) });
+        assert_eq!(import(json!({ "band": shaped })).query, "name=t&tiles=3&tilesY=3&halo=80&module=mod1");
+        let mut filled = shaped.clone();
+        filled["filled"] = true.into();
+        assert_eq!(import(json!({ "band": filled })).query, "name=t&tiles=3&tilesY=3&module=mod1", "still its fill");
+        let tree = json!([{ "id": 1, "model": "m", "x": -3.0, "y": 2.0, "z": 0.0 }]);
+        assert_eq!(import(json!({ "objects": tree })).query, "name=t&tiles=3&tilesY=3&halo=80&module=mod1");
+        // The edge scenery rebuilt: the band goes, untouched, for the tiles along the edge to draw it.
+        let rebuilt = import(json!({ "export": { "edge": "build" } }));
+        assert_eq!(rebuilt.query, "name=t&tiles=3&tilesY=3&halo=80&module=mod1");
+        assert_eq!(import(json!({ "export": { "edge": "original" } })).query, "name=t&tiles=3&tilesY=3&module=mod1");
+        // Not an import: the band goes untouched, and the default strength.
+        let r = request(&saved(json!({ "shadow": null })).to_string()).unwrap();
+        assert_eq!(r.query, "name=t&tiles=3&tilesY=3&shadow=0.6&halo=80&module=mod1");
+    }
+
+    #[test]
+    fn authoring_envelope_is_metadata_only_and_rejects_bad_input() {
+        let mut layers = json!({
+            "version": 1,
+            "layers": [{"id":"design","name":"Cliff","kind":"vector","order":0,"visible":true,
+                "locked":false,"opacity":0.5,"enabled":false,"properties":{"height":4}}],
+            "assignments": [{"collection":"paintCurves","id":1,"layerId":"design"},
+                {"collection":"paintCurves","id":"1","layerId":"design"}],
+            "images": [{"id":"scan:A","layerId":"design","source":{"kind":"underlay","name":"t","layer":"scan:A"},
+                "x":1,"y":2,"w":3,"h":4,"angle":0.25}],
+            "extensions": {"vendor":{"keep":true}}
+        });
+        for (id, kind) in [("base", "terrain"), ("roads", "vector"), ("water", "vector"), ("objects", "objects")] {
+            layers["layers"].as_array_mut().unwrap().push(json!({"id":id,"name":id,"kind":kind,"order":0,
+                "visible":true,"locked":false,"opacity":1,"enabled":true,"properties":{}}));
+        }
+        let old = saved(json!({"kind":"interior"}));
+        let mut new = old.clone();
+        new["authoringLayers"] = layers.clone();
+        new["paintCurves"] = json!([{"id":1,"featureKind":"cliff","authoringOnly":true,
+            "anchors":[{"x":2,"y":4}]}]);
+        let a = request(&old.to_string()).unwrap();
+        let b = request(&new.to_string()).unwrap();
+        let (ah, am, aj) = split(&a, 49 * 49);
+        let (bh, bm, bj) = split(&b, 49 * 49);
+        assert_eq!(ah, bh);
+        assert_eq!(am, bm);
+        assert!(aj.get("authoringLayers").is_none());
+        assert_eq!(bj["authoringLayers"], layers);
+        assert_eq!(bj["paintCurves"], new["paintCurves"]);
+        for (key, invalid) in [
+            ("version", json!(2)),
+            ("layers", json!({})),
+            ("assignments", json!([{"collection":"things","id":4,"layerId":"missing"}])),
+            ("images", json!([{"id":"bad/../","layerId":"design"}])),
+            ("extensions", json!({"oversize":"x".repeat(8 * 1024 * 1024)})),
+        ] {
+            let mut bad = layers.clone();
+            bad[key] = invalid;
+            assert!(validate_authoring_layers(Some(&bad)).is_err(), "{key}");
+        }
+        let mut bad = layers.clone();
+        bad["images"][0]["w"] = json!(0);
+        assert!(validate_authoring_layers(Some(&bad)).is_err());
+        bad = layers.clone();
+        bad["assignments"][1]["id"] = json!(1);
+        assert!(validate_authoring_layers(Some(&bad)).is_err());
     }
 
     #[test]

@@ -1,0 +1,1 @@
+Shared canvas images: add a bounded, read-only participant route for acknowledged host image references; capture host storage, reject unrelated paths and revoke reads when the session ends. Existing personal/team boundary is unchanged.

@@ -60,25 +60,9 @@ of earth or gravel through a meadow stays bare. Off by default. Players see it w
 
 ## Ground where textures meet
 
-**Ground** in the **Sky & fog** panel chooses how the game draws a tile painted with more than one texture. The box under it
-says how many tiles mix textures in the open area and what each way costs there.
-
-- **Baked** (the default): the export draws each such tile into a picture of its own, 512 pixels for its 10 m. Each picture
-  adds about 171 KB to the area's hak, and drawing them is most of a big export's time. Up close the ground is soft: a pixel
-  covers 2 cm.
-- **Blended**: the game mixes the library textures as it draws, from a small map a tile (16 KB; 32 KB for a tile of more than
-  four textures). The grassland showcase's hak is 29 MB instead of 56 MB and its export five times faster, the edge scenery's
-  pictures shrink the same way, and up close the ground is as sharp as a tile of one texture. It is slower to draw where
-  textures meet: on a GTX 1050 or a laptop's Intel Iris Plus, about a tenth to a third fewer frames there. Players with an older
-  or slower graphics card feel it first.
-
-Either way looks alike from the play camera. Blended, the texture a tile shows least can look a little softer than the rest on
-ground seen at a slant, a few tiles off. A tile with an imported area's ground or a decal stays baked, as does one of more
-than eight textures. The editor's 3D view draws mixed ground at full detail, as blended ground is, so it shows baked ground
-sharper up close than the game will. The export's report says which way it drew the ground and how big the hak came out.
-
-**Smaller download**, under it, encodes the baked pictures so players download less of the hak, for a longer export and a
-little softness ([A smaller download](export.md#a-smaller-download)).
+How the ground where textures meet is drawn (baked or blended) and **Smaller download** moved to the
+[Export settings](export.md#export-settings) dialog, which **Export to NWN** opens: they change what the export builds, not how
+the area looks. An area set before keeps its choice.
 
 ## Weather
 

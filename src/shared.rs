@@ -44,9 +44,8 @@ pub fn chasm_fade_u(t: f32) -> f32 {
 /// Builds `<hak_dir>/ls_textures.hak` unless it is up to date; whether it was built.
 pub fn ensure(hak_dir: &Path) -> Result<bool> {
     let path = hak_dir.join(format!("{HAK}.hak"));
-    let stamp_path = paint::data_dir().join(format!("{HAK}.stamp"));
     let stamp = stamp()?;
-    if path.exists() && std::fs::read_to_string(&stamp_path).is_ok_and(|s| s.trim() == stamp) {
+    if current(hak_dir)? {
         return Ok(false);
     }
     let mut hak = ErfWriter::new(*b"HAK ");
@@ -68,9 +67,20 @@ pub fn ensure(hak_dir: &Path) -> Result<bool> {
     }
     std::fs::create_dir_all(hak_dir)?;
     crate::atomic::write(&path, &hak.to_bytes()?)?;
-    std::fs::write(&stamp_path, &stamp)?;
+    std::fs::write(stamp_path(), &stamp)?;
     println!("shared hak: {} ({} library textures)", path.display(), ids.len());
     Ok(true)
+}
+
+/// The file that says which library the last shared hak was built from: the data folder's, whichever `hak/` it went into.
+pub fn stamp_path() -> std::path::PathBuf {
+    paint::data_dir().join(format!("{HAK}.stamp"))
+}
+
+/// Whether `hak_dir`'s shared hak is the library as it is now: [`ensure`] would leave it as it is.
+pub fn current(hak_dir: &Path) -> Result<bool> {
+    let stamp = stamp()?;
+    Ok(hak_dir.join(format!("{HAK}.hak")).exists() && std::fs::read_to_string(stamp_path()).is_ok_and(|s| s.trim() == stamp))
 }
 
 /// Every texture id in the library's catalog.
@@ -101,8 +111,9 @@ fn stamp() -> Result<String> {
         }
     }
     shaders()?.hash(&mut h);
-    // (2: the chasm fade joined the black; 3: the triplanar shader; 4: the edge scenery's fade; 5: the blended ground's)
-    5u32.hash(&mut h);
+    // (2: the chasm fade joined the black; 3: the triplanar shader; 4: the edge scenery's fade; 5: the blended ground's; 6: baked
+    // objects' lsNoBounce)
+    6u32.hash(&mut h);
     Ok(format!("{:016x}", h.finish()))
 }
 
@@ -115,7 +126,8 @@ fn stamp() -> Result<String> {
 /// other. Where nothing else lights the ground, this is the stock colour times the shadow map, as before.
 ///
 /// - `ls_lighting`: inc_lighting with the area's ambient and diffuse colours multiplied by `lsAreaShade` (1 unless a shader sets
-///   it), and steep ground given some of the sun or moon bounced off the ground ([`BOUNCE`]). Included before `inc_standard`, it
+///   it), and steep ground given some of the sun or moon bounced off the ground ([`BOUNCE`]; not on a baked object's material,
+///   whose `lsNoBounce` is 1: generator/object_shade.rs). Included before `inc_standard`, it
 ///   takes stock's place (same include guard).
 /// - `ls_lm_vs`: vslit, passing the second texture coordinates (MDL tverts1) on to the fragment shader. Lit per vertex (the game's
 ///   "Minimal" shader setting), it lights each vertex a second time without the area's light, for the fragment shader to blend.
@@ -215,10 +227,12 @@ fn patch_lighting(stock: &str) -> Result<String> {
             "uniform vec3 lightAreaDiffuseDirection;",
             "// The Landscaper's baked shade on the area's sun or moon, set by its tile shaders.",
             "highp vec3 lsAreaShade = vec3(1.0);",
+            "// 1 on a baked object's material (its MTR's parameter): no light bounced off the ground, so in full sun it is lit as stock.",
+            "uniform float lsNoBounce;",
         ],
     )?;
     let bounce = format!(
-        "AmbientLight = (lightAreaAmbient + lightAreaDiffuse * ({:.2} * (1.0 - normalize(mat3(m_view_inv) * vNormalThis).z))) * lsAreaShade;",
+        "AmbientLight = (lightAreaAmbient + lightAreaDiffuse * ({:.2} * (1.0 - lsNoBounce) * (1.0 - normalize(mat3(m_view_inv) * vNormalThis).z))) * lsAreaShade;",
         BOUNCE / 2.0
     );
     let s = replace_line(
@@ -329,6 +343,36 @@ fn patch_fslit(stock: &str) -> Result<String> {
         ],
     )?;
     Ok(made_from("fslit") + &s)
+}
+
+/// The tree placeables' shader, `ls_tr_fs` (generator/object_shade.rs): `ls_lm_fs` with its shade from the material parameter
+/// `lsTreeShade` (the shade at a tree's foot and top, and their heights) by the height drawn, in place of the shadow map. Zero, as
+/// the MTR leaves it, the tree is lit as stock. In the area's hak, as only an area with shaded trees uses it.
+pub fn tree_shader() -> Result<String> {
+    let fs = shaders()?.into_iter().find(|(n, _)| *n == "ls_lm_fs").map(|(_, t)| t).context("no ls_lm_fs")?;
+    patch_tree(&fs)
+}
+
+/// `ls_lm_fs` (made by [`patch_fslit`]) as the tree shader (see [`tree_shader`]).
+fn patch_tree(ls_lm_fs: &str) -> Result<String> {
+    let s = replace_line(
+        ls_lm_fs,
+        "fslit",
+        "uniform lowp int texture7Bound;",
+        &["uniform lowp int texture7Bound;", "uniform vec4 lsTreeShade;"],
+    )?;
+    let s = replace_line(&s, "fslit", "if (texture7Bound != 0)", &["if (lsTreeShade.w > lsTreeShade.z)"])?;
+    replace_line(
+        &s,
+        "fslit",
+        "vec3 lsShade = ApplyColorSpace(texture2D(texUnit7, vShadowUV).rgb);",
+        &[
+            "// A tree placeable's shade, by the height drawn (area metres).",
+            "highp float lsZ = (m_view_inv * vec4(vPosView, 1.0)).z;",
+            "float lsT = clamp((lsZ - lsTreeShade.z) / (lsTreeShade.w - lsTreeShade.z), 0.0, 1.0);",
+            "vec3 lsShade = ApplyColorSpace(vec3(mix(lsTreeShade.x, lsTreeShade.y, lsT)));",
+        ],
+    )
 }
 
 /// `ls_lm_fs` (made by [`patch_fslit`]) drawing its texture from three sides by the slope ([`crate::triplanar`]): after the stock
@@ -619,9 +663,11 @@ mod tests {
             "uniform vec3 lightAreaDiffuse;",
             "uniform vec3 lightAreaDiffuseDirection;",
             "highp vec3 lsAreaShade = vec3(1.0);",
+            "uniform float lsNoBounce;",
             "void ComputeLighting(inout vec4 ColorIO, vec3 vNormalThis)",
             "{",
-            "AmbientLight = (lightAreaAmbient + lightAreaDiffuse * (0.25 * (1.0 - normalize(mat3(m_view_inv) * vNormalThis).z))) * lsAreaShade;",
+            "AmbientLight = (lightAreaAmbient + lightAreaDiffuse * (0.25 * (1.0 - lsNoBounce) * (1.0 - normalize(mat3(m_view_inv) * vNormalThis).z))) \
+             * lsAreaShade;",
             "ComputeDiffuseLighting(lightAreaDiffuse * lsAreaShade, lightAreaDiffuseDirection, vNormalThis, 1.0, false);",
             "for (int i = 0; i < numLights; i++) {}",
             "}",

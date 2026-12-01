@@ -16,6 +16,7 @@
 //! - `tagPrefix`: what the engine's tags start with in every piece (else the canvas's name): a canvas made from an area keeps
 //!   that area's name here, so the doors and objects it had keep their tags.
 
+use crate::export_settings::DeepWater;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -119,6 +120,8 @@ pub struct Ground {
     pub water: Vec<f32>,
     /// The water bodies, each sample's level (as f32 bits) to the body's own.
     levels: BTreeMap<u32, f64>,
+    /// How deep water is walked (the canvas's export settings, [`crate::export_settings::Settings::deep_water`]).
+    pub deep_water: DeepWater,
 }
 
 impl Ground {
@@ -152,6 +155,7 @@ impl Ground {
         }
         let mut g = Ground::new(w, h, heights, paint, chasm, &header.json["water"])?;
         g.blend = blend;
+        g.deep_water = crate::export_settings::Settings::of(header.json.get("export"), None).deep_water;
         Ok(g)
     }
 
@@ -171,7 +175,7 @@ impl Ground {
         let levels = bodies.iter().map(|b| ((b.level as f32).to_bits(), b.level)).collect();
         let walled: Vec<f32> = heights.iter().zip(&chasm).map(|(&v, &c)| if c { f32::INFINITY } else { v }).collect();
         let water = if bodies.is_empty() { Vec::new() } else { crate::heightmap::flood(&walled, w, &bodies) };
-        Ok(Ground { w, h, heights, paint, chasm, blend: Vec::new(), water, levels })
+        Ok(Ground { w, h, heights, paint, chasm, blend: Vec::new(), water, levels, deep_water: DeepWater::Blocked })
     }
 
     /// The sample nearest (i, j), which may be off the canvas: its own edge carries on outward there.
@@ -185,18 +189,24 @@ impl Ground {
         self.water.get(k).copied().unwrap_or(f32::NAN)
     }
 
-    /// Whether a player can stand at sample (i, j): no chasm, no water deeper than they wade, no slope steeper than the walkmesh
-    /// takes.
+    /// Whether a player can stand at sample (i, j): no chasm, no water deeper than they wade (unless deep water is walked), no slope
+    /// steeper than the walkmesh takes.
     fn walkable(&self, i: isize, j: isize) -> bool {
         let k = self.at(i, j);
         if self.chasm[k] {
             return false;
         }
         let l = self.water_at(k);
-        if !l.is_nan() && l - self.heights[k] > SHALLOW {
+        if self.deep_water == DeepWater::Blocked && !l.is_nan() && l - self.heights[k] > SHALLOW {
             return false;
         }
-        let h = |di: isize, dj: isize| self.heights[self.at(i + di, j + dj)];
+        // (a swimmer's slope is the swim surface's: crate::heightmap::Heightmap::swim_at)
+        let swim = self.deep_water == DeepWater::Swim;
+        let h = |di: isize, dj: isize| {
+            let k = self.at(i + di, j + dj);
+            let l = self.water_at(k);
+            if swim && !l.is_nan() { self.heights[k].max(l - crate::heightmap::SWIM_DEPTH) } else { self.heights[k] }
+        };
         let (dx, dy) = ((h(1, 0) - h(-1, 0)) / (2.0 * SPACING), (h(0, 1) - h(0, -1)) / (2.0 * SPACING));
         let nz = 1.0 / (1.0 + dx * dx + dy * dy).sqrt();
         nz >= crate::generator::WALKABLE_NZ
@@ -398,6 +408,7 @@ pub struct Area {
 /// cave entrance whose cave does.
 pub fn area(canvas: &str, header: &Header, g: &Ground, p: &Piece, crossings: &[Crossing], halo: usize) -> Result<Area> {
     guard_editor_projection(header, p)?;
+    let authoring = piece_authoring_layers(header, p)?;
     let (nx, ny) = (p.w * TILE_SAMPLES + 1, p.h * TILE_SAMPLES + 1);
     let (fw, fh) = (nx + 2 * halo, ny + 2 * halo);
     let (i0, j0) = ((p.x * TILE_SAMPLES) as isize - halo as isize, (p.y * TILE_SAMPLES) as isize - halo as isize);
@@ -571,6 +582,19 @@ pub fn area(canvas: &str, header: &Header, g: &Ground, p: &Piece, crossings: &[C
     if let Some(o) = p.json.get("originals").filter(|o| o.is_object()) {
         h["originals"] = o.clone();
     }
+    if let Some(authoring) = authoring {
+        h["authoringLayers"] = authoring.clone();
+        // Preserve stable counters when available, never derive them from
+        // the size of a cut's arrays (IDs need not be contiguous).
+        for key in ["nextObjectId", "nextThingId"] {
+            if let Some(v) = p.json.get(key).or_else(|| header.json.get(key)).filter(|v| !v.is_null()) {
+                h[key] = v.clone();
+            }
+        }
+        if let Some(v) = p.json.get("created").filter(|v| !v.is_null()) {
+            h["created"] = v.clone();
+        }
+    }
     for key in ["settings", "atmosphere"] {
         // (merged, not replaced: a piece given its own name keeps the canvas's scripts)
         let mut v = header.json.get(key).filter(|v| v.is_object()).cloned().unwrap_or(Value::Null);
@@ -584,7 +608,56 @@ pub fn area(canvas: &str, header: &Header, g: &Ground, p: &Piece, crossings: &[C
     if let Some(s) = header.json["shadow"].as_f64() {
         h["shadow"] = s.into();
     }
+    // The canvas's export settings are every piece's.
+    if let Some(e) = header.json.get("export").filter(|e| e.is_object()) {
+        h["export"] = e.clone();
+    }
     Ok(Area { name: p.name.clone(), header: h, heights, materials, blend })
+}
+
+/// A piece can retain already piece-local metadata. Global canvas layer definitions
+/// can be shared, but global membership, images and extension payloads must not be
+/// copied to every piece or silently projected to different coordinates.
+fn piece_authoring_layers<'a>(header: &'a Header, p: &'a Piece) -> Result<Option<&'a Value>> {
+    let canvas = header.json.get("authoringLayers");
+    let local = p.json.get("authoringLayers");
+    crate::editor_area::validate_authoring_layers(canvas)?;
+    crate::editor_area::validate_authoring_layers(local)?;
+    if let Some(v) = canvas {
+        ensure!(
+            v["assignments"].as_array().is_some_and(Vec::is_empty)
+                && v["images"].as_array().is_some_and(Vec::is_empty)
+                && v["extensions"].as_object().is_some_and(serde_json::Map::is_empty),
+            "piece {}: canvas authoringLayers membership/images/extensions cannot yet be projected",
+            p.name
+        );
+        if let Some(own) = local {
+            ensure!(
+                v.as_object()
+                    .unwrap()
+                    .iter()
+                    .all(|(k, field)| matches!(k.as_str(), "assignments" | "images" | "extensions") || own.get(k) == Some(field)),
+                "piece {}: conflicting canvas and piece authoringLayers definitions",
+                p.name
+            );
+        }
+    }
+    if let Some(v) = local {
+        // Existing cuts refuse curve and editorThings metadata. Do not accept an
+        // assignment to one of those collections (or regional routes) without its
+        // authoritative geometry in the cut. Piece-local original/object/thing
+        // membership is carried with stable IDs, without rewriting the scope.
+        ensure!(
+            v["assignments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .all(|a| matches!(a["collection"].as_str(), Some("objects" | "things" | "originals"))),
+            "piece {}: authoringLayers curve/route assignments cannot yet be projected",
+            p.name
+        );
+    }
+    Ok(local.or(canvas))
 }
 
 /// A canvas stores arbitrary editor metadata, but cutting changes coordinate systems and object ownership.
@@ -893,6 +966,33 @@ mod tests {
     }
 
     #[test]
+    fn cuts_keep_piece_local_layer_metadata_and_refuse_canvas_images() {
+        let mut j = base(20, 10, json!([piece(1, 0, 0, 10, 10), piece(2, 10, 0, 10, 10)]));
+        let definitions: Vec<_> = [("base", "terrain"), ("roads", "vector"), ("water", "vector"), ("objects", "objects")]
+            .iter()
+            .enumerate()
+            .map(|(order, (id, kind))| {
+                json!({"id":id,"name":id,"kind":kind,"order":order,
+                "visible":true,"locked":false,"enabled":true,"opacity":1,"properties":{}})
+            })
+            .collect();
+        let global = json!({"version":1,"layers":definitions,"assignments":[],"images":[],"extensions":{}});
+        let mut local = global.clone();
+        local["images"] = json!([{"id":"scan","layerId":"base","source":{"kind":"underlay","name":"rivl","layer":"scan"},
+            "areaId":"piece-two","x":3,"y":5,"w":16,"h":18,"angle":0.4}]);
+        j["authoringLayers"] = global.clone();
+        j["pieces"][1]["authoringLayers"] = local.clone();
+        let h = header(j.clone());
+        let g = flat(h.size, &Value::Null);
+        let list = pieces(&h);
+        assert_eq!(area("rivl", &h, &g, &list[0], &[], 16).unwrap().header["authoringLayers"], global);
+        assert_eq!(area("rivl", &h, &g, &list[1], &[], 16).unwrap().header["authoringLayers"], local);
+        j["authoringLayers"]["images"] = local["images"].clone();
+        let h = header(j);
+        assert!(area("rivl", &h, &g, &pieces(&h)[0], &[], 16).is_err());
+    }
+
+    #[test]
     fn a_pieces_own_settings_are_merged_over_the_canvases() {
         let mut j = base(20, 10, json!([piece(1, 0, 0, 10, 10), piece(2, 10, 0, 10, 10)]));
         j["settings"] = json!({ "name": "Riverlands", "scripts": { "OnEnter": "rivl_enter", "OnExit": "rivl_exit" } });
@@ -1036,6 +1136,26 @@ mod tests {
         let (split, _) = crossings("rivl", &h, &wet, &list);
         let e: Vec<&Crossing> = split.iter().filter(|c| c.dir == 'e').collect();
         assert!(e.iter().all(|c| c.outline.iter().all(|q| q[1] <= 70.0 * 0.625 || q[1] >= 80.0 * 0.625)), "none over the water");
+        // Walked deep water doesn't.
+        let mut walked =
+            ground(size, |i, j| if i > 140 && (70..80).contains(&j) { 2.0 } else { 5.0 }, &json!([{ "i": 150, "j": 75, "level": 4.0 }]));
+        walked.deep_water = DeepWater::Walkable;
+        let (through, _) = crossings("rivl", &h, &walked, &list);
+        let over = |c: &&Crossing| c.dir == 'e' && c.outline.iter().any(|q| (71.0 * 0.625..79.0 * 0.625).contains(&q[1]));
+        assert!(through.iter().any(|c| over(&c)), "one over the water");
+        // A rough bed too steep to walk on: closed walked on its bed, open at swimming depth (its surface flat over it).
+        let rough = |j: usize| if j % 4 < 2 { 0.0 } else { 2.0 };
+        let mut bed = ground(
+            size,
+            |i, j| if i > 140 && (70..80).contains(&j) { rough(j) } else { 5.0 },
+            &json!([{ "i": 150, "j": 75, "level": 4.0 }]),
+        );
+        bed.deep_water = DeepWater::Walkable;
+        let (on_bed, _) = crossings("rivl", &h, &bed, &list);
+        assert!(!on_bed.iter().any(|c| over(&c)), "none over the rough bed");
+        bed.deep_water = DeepWater::Swim;
+        let (swum, _) = crossings("rivl", &h, &bed, &list);
+        assert!(swum.iter().any(|c| over(&c)), "one at swimming depth");
         j["crossingsOff"] = json!([c.key]);
         let (fewer, _) = crossings("rivl", &header(j), &g, &list);
         assert_eq!(fewer.len(), all.len() - 2);

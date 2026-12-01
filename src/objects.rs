@@ -3,7 +3,8 @@
 
 //! Placeables baked into the terrain: the editor's objects, their models' triangles copied into the tiles (clipped at tile edges, each
 //! tile its share, textures referenced by name), their walkmesh footprints made ground nothing can walk on (so the path-node planner
-//! and the simulator see them), and their triangles casting shadows (occluders.rs).
+//! and the simulator see them), and their triangles casting shadows (occluders.rs). A baked object with a walkable top gives the
+//! walkmesh its surfaces instead ([`Scene::top_at`]): where its top covers the ground, the top is walked on.
 
 use std::sync::{Arc, RwLock};
 
@@ -30,8 +31,12 @@ pub struct Placed {
     pub min: [f32; 3],
     /// Its bounding box's high corner (area metres).
     pub max: [f32; 3],
-    /// Baked into the tiles (else an object: footprint only).
+    /// Baked: its shadows and shade are the export's (occluders.rs, object_shade.rs) and its triangles go into the tiles, unless
+    /// it is [`Placed::placeable`] (else an object: footprint only).
     pub baked: bool,
+    /// Written as a placeable, the game drawing its model: set so in the editor (not baked), or a tree under Trees as
+    /// placeables ([`is_tree`]), which keeps its baked shadows.
+    pub placeable: bool,
     /// Standing on the halo, beyond the area's edge (the neighbour's): drawn in the edge scenery and casting shadows, never in a
     /// tile or blocking.
     pub halo: bool,
@@ -106,6 +111,7 @@ fn place(o: &Object, f: &Flat, model: [u8; 20]) -> Placed {
         min,
         max,
         baked: o.baked,
+        placeable: !o.baked,
         halo: false,
         what,
         model,
@@ -124,6 +130,10 @@ pub struct Scene {
     pub lowest: f32,
     /// The models that couldn't be read (sorted, each once): their objects stand with no triangles and block nothing.
     pub missing: Vec<String>,
+    /// Walkable tops' triangles (area metres) by 2 m cell, each with its surfacemat.2da row.
+    tops: std::collections::HashMap<(i32, i32), Vec<([[f32; 3]; 3], u32)>>,
+    /// Walkable tops' footprints by 2 m cell: they block only where no top covers them.
+    under: std::collections::HashMap<(i32, i32), Vec<[[f32; 2]; 3]>>,
     serial: u64,
 }
 
@@ -139,7 +149,7 @@ pub fn scene() -> Option<Arc<Scene>> {
     if let Some(s) = SCENE.read().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().filter(|s| s.serial == hm.serial) {
         return Some(s.clone());
     }
-    let mut built = build(&hm.objects, hm.serial, area_of(&hm), hm.halo.is_some());
+    let mut built = build(&hm.objects, hm.serial, area_of(&hm), hm.halo.is_some(), hm.export_settings().tree_placeables);
     built.lowest = hm.data.iter().copied().fold(f32::MAX, f32::min);
     let built = Arc::new(built);
     *SCENE.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(built.clone());
@@ -163,19 +173,35 @@ fn cells_between(lo: f32, hi: f32, cell: f32, size: f32) -> std::ops::RangeInclu
     ((lo.max(-cell) / cell).floor() as i32)..=((hi.min(size + cell) / cell).floor() as i32)
 }
 
-/// `halo`: the area has one, so an object standing beyond its edge is the halo's ([`Placed::halo`]).
+/// `halo`: the area has one, so an object standing beyond its edge is the halo's ([`Placed::halo`]). `trees`: Trees as placeables.
 /// An object whose model can't be read stays in the list as one with no triangles (the generator matches objects to the area's by
 /// index), and its model is named in [`Scene::missing`].
-fn build(list: &[Object], serial: u64, [aw, ah]: [f32; 2], halo: bool) -> Scene {
+fn build(list: &[Object], serial: u64, area: [f32; 2], halo: bool, trees: bool) -> Scene {
     let game = models::game();
+    build_with(list, serial, area, halo, trees, &|model| {
+        game.as_ref().map_err(|e| anyhow::anyhow!("{e:#}")).and_then(|g| models::flat(g, model))
+    })
+}
+
+/// [`build`] with models from `load`.
+fn build_with(
+    list: &[Object],
+    serial: u64,
+    [aw, ah]: [f32; 2],
+    halo: bool,
+    trees: bool,
+    load: &dyn Fn(&str) -> Result<Arc<Flat>>,
+) -> Scene {
     let mut objects = Vec::new();
     let mut missing = std::collections::BTreeSet::new();
     let mut cells: std::collections::HashMap<(i32, i32), Vec<[[f32; 2]; 3]>> = Default::default();
+    let mut under: std::collections::HashMap<(i32, i32), Vec<[[f32; 2]; 3]>> = Default::default();
+    let mut tops: std::collections::HashMap<(i32, i32), Vec<([[f32; 3]; 3], u32)>> = Default::default();
     // (Each model's digest once: a forest places a few models thousands of times. The model is held, so its address isn't
     // another's later.)
     let mut digests: std::collections::HashMap<*const Flat, ([u8; 20], Arc<Flat>)> = Default::default();
     for o in list {
-        let flat = match game.as_ref().map_err(|e| anyhow::anyhow!("{e:#}")).and_then(|g| models::flat(g, &o.model)) {
+        let flat = match load(&o.model) {
             Ok(f) => f,
             Err(e) => {
                 if missing.insert(o.model.clone()) {
@@ -190,20 +216,61 @@ fn build(list: &[Object], serial: u64, [aw, ah]: [f32; 2], halo: bool) -> Scene 
             (p.min, p.max) = ([o.x, o.y, o.z], [o.x, o.y, o.z]);
         }
         p.halo = halo && !((0.0..=aw).contains(&o.x) && (0.0..=ah).contains(&o.y));
+        // (A placeable can't stand past the edge, and needs a placeables.2da row and a tag.)
+        p.placeable |= trees && o.baked && !p.halo && o.top.is_none() && o.appearance.is_some() && o.id.is_some() && is_tree(&p);
+        // A walkable top: only baked objects (a placeable's own walkmesh blocks), never the halo's.
+        let top = o.top.filter(|_| o.baked && !p.halo);
         // Decoration (not solid) doesn't block walking, nor does the halo's.
         for t in p.footprint.iter().filter(|_| o.solid && !p.halo) {
             let (x0, x1) = (t.iter().map(|q| q[0]).fold(f32::MAX, f32::min), t.iter().map(|q| q[0]).fold(f32::MIN, f32::max));
             let (y0, y1) = (t.iter().map(|q| q[1]).fold(f32::MAX, f32::min), t.iter().map(|q| q[1]).fold(f32::MIN, f32::max));
+            let index = if top.is_some() { &mut under } else { &mut cells };
             for cy in cells_between(y0, y1, CELL, ah) {
                 for cx in cells_between(x0, x1, CELL, aw) {
-                    cells.entry((cx, cy)).or_default().push(*t);
+                    index.entry((cx, cy)).or_default().push(*t);
+                }
+            }
+        }
+        if let Some(surface) = top {
+            // (Upright faces have no height to give.)
+            for t in p.positions.as_chunks::<3>().0.iter().copied().filter(|t| area_2d(t).abs() > 1e-6) {
+                let (x0, x1) = (t.iter().map(|q| q[0]).fold(f32::MAX, f32::min), t.iter().map(|q| q[0]).fold(f32::MIN, f32::max));
+                let (y0, y1) = (t.iter().map(|q| q[1]).fold(f32::MAX, f32::min), t.iter().map(|q| q[1]).fold(f32::MIN, f32::max));
+                for cy in cells_between(y0, y1, CELL, ah) {
+                    for cx in cells_between(x0, x1, CELL, aw) {
+                        tops.entry((cx, cy)).or_default().push((t, surface));
+                    }
                 }
             }
         }
         objects.push(p);
     }
     let occluders = crate::occluders::Occluders::build(&objects);
-    Scene { objects, cells, occluders, lowest: 0.0, missing: missing.into_iter().collect(), serial }
+    Scene { objects, cells, occluders, lowest: 0.0, missing: missing.into_iter().collect(), tops, under, serial }
+}
+
+/// The bake fades what stands higher than this (m) over a model's base (generator/tile.rs `FADE_HEIGHT`): a tree's crown.
+pub const TREE_HEIGHT: f32 = 4.0;
+
+/// Whether placed object `p` is a tree for Trees as placeables: taller than [`TREE_HEIGHT`], so its crown is what the bake would
+/// copy into every tile under it. Bushes, ferns, weeds and rocks are lower, and stay baked and merged per texture.
+pub fn is_tree(p: &Placed) -> bool {
+    p.max[2] - p.min[2] > TREE_HEIGHT
+}
+
+/// Twice triangle `t`'s area seen from above (signed).
+fn area_2d(t: &[[f32; 3]; 3]) -> f32 {
+    (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1])
+}
+
+/// The height of triangle `t` straight above or below (x, y), if it covers that point seen from above.
+fn height_on(t: &[[f32; 3]; 3], x: f32, y: f32) -> Option<f32> {
+    let d = area_2d(t);
+    let w1 = ((x - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (y - t[0][1])) / d;
+    let w2 = ((t[1][0] - t[0][0]) * (y - t[0][1]) - (x - t[0][0]) * (t[1][1] - t[0][1])) / d;
+    let w0 = 1.0 - w1 - w2;
+    const E: f32 = -1e-5;
+    (w0 >= E && w1 >= E && w2 >= E).then(|| w0 * t[0][2] + w1 * t[1][2] + w2 * t[2][2])
 }
 
 fn inside(t: &[[f32; 2]; 3], x: f32, y: f32) -> bool {
@@ -213,9 +280,25 @@ fn inside(t: &[[f32; 2]; 3], x: f32, y: f32) -> bool {
 }
 
 impl Scene {
-    /// Whether an object's footprint covers (x, y).
+    /// Whether an object's footprint covers (x, y): a walkable top's only where its top doesn't.
     pub fn blocks(&self, x: f32, y: f32) -> bool {
-        self.cells.get(&((x / CELL).floor() as i32, (y / CELL).floor() as i32)).is_some_and(|ts| ts.iter().any(|t| inside(t, x, y)))
+        let cell = ((x / CELL).floor() as i32, (y / CELL).floor() as i32);
+        self.cells.get(&cell).is_some_and(|ts| ts.iter().any(|t| inside(t, x, y)))
+            || (self.under.get(&cell).is_some_and(|ts| ts.iter().any(|t| inside(t, x, y))) && self.top_at(x, y).is_none())
+    }
+
+    /// Whether any walkable top's triangle may lie within `r` metres (under 2) of (x, y).
+    pub fn near_top(&self, x: f32, y: f32, r: f32) -> bool {
+        let cells = |v: f32| [((v - r) / CELL).floor() as i32, ((v + r) / CELL).floor() as i32];
+        let ([x0, x1], [y0, y1]) = (cells(x), cells(y));
+        [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].iter().any(|c| self.tops.contains_key(c))
+    }
+
+    /// The highest walkable top over (x, y) and its surface (surfacemat.2da row). The highest surface whichever way its faces
+    /// wind (models don't agree on it): the walkmesh is one surface a point, so a top over the ground is walked on, not under.
+    pub fn top_at(&self, x: f32, y: f32) -> Option<(f32, u32)> {
+        let ts = self.tops.get(&((x / CELL).floor() as i32, (y / CELL).floor() as i32))?;
+        ts.iter().filter_map(|(t, s)| height_on(t, x, y).map(|z| (z, *s))).max_by(|a, b| a.0.total_cmp(&b.0))
     }
 
     /// The baked objects' triangles, for shadows (None: none baked).
@@ -229,22 +312,41 @@ pub fn tag(id: u32) -> String {
     format!("{}_p{id}", crate::generator::tag_prefix())
 }
 
+/// Placed trees' shade (generator/object_shade.rs), by their index in the scene: the `Material` struct each placeable carries.
+pub type TreeShades = std::collections::BTreeMap<usize, mg_gff::Struct>;
+
 /// The object-mode placeables, as the toolset places a blueprint: the blueprint with their appearance, not static, at their place and
-/// bearing, tagged by `tag`, scaled by a visual transform as Aurora writes one.
-pub fn instances(game: &mg_rules::GameData) -> Result<Vec<mg_gff::Struct>> {
+/// bearing, tagged by `tag`, scaled by a visual transform as Aurora writes one. Then the trees Trees as placeables takes out of the
+/// tiles ([`Placed::placeable`]), the same way but static, unless `shades` shades them.
+pub fn instances(game: &mg_rules::GameData, shades: Option<&TreeShades>) -> Result<Vec<mg_gff::Struct>> {
     use anyhow::Context;
     use mg_gff::Value;
     let Some(hm) = crate::heightmap::current() else { return Ok(Vec::new()) };
     let placing = mg_module::instances::Placing { game, item: &|_| None };
+    let scene = scene();
+    // (The scene's objects are the heightmap's, by index.)
+    let tree = |i: usize| scene.as_ref().is_some_and(|s| s.objects.get(i).is_some_and(|p| p.baked && p.placeable));
+    // (Across the whole area: its diagonal.)
+    let reach = (hm.width as f32).hypot(hm.height as f32) * hm.spacing + 10.0;
     let mut out = Vec::new();
-    for o in hm.objects.iter().filter(|o| !o.baked) {
+    for (i, o) in hm.objects.iter().enumerate().filter(|&(i, o)| !o.baked || tree(i)) {
         let (Some(row), Some(id)) = (o.appearance, o.id) else { continue };
         let (resref, blueprint) = models::blueprint(game, row)?;
         let at = mg_module::instances::Placement { position: [o.x, o.y, o.z], rotation: o.bearing };
         let mut s = mg_module::instances::instance(&placing, mg_core::ResType::UTP, &blueprint, at, &[])
             .with_context(|| format!("placing {resref}"))?;
         s.set("Tag", Value::String(tag(id).into_bytes()));
-        s.set("Static", Value::Byte(0));
+        // A tree static: the game draws it as far as the tiles and hides it between the camera and the player as it does a baked
+        // crown; not static, the server sends it only within 45 m, so it pops in. A shaded tree is not static (the game reads a
+        // placeable's material parameters only for one the server sends), seen across the area instead.
+        let shade = shades.and_then(|m| m.get(&i));
+        s.set("Static", Value::Byte(u8::from(tree(i) && shade.is_none())));
+        if let Some(material) = shade {
+            let mut misc = mg_gff::Struct::new(0);
+            misc.set("VisibleDistance", Value::Float(reach));
+            s.set("MiscVisuals", Value::Struct(misc));
+            s.set("Material", Value::Struct(material.clone()));
+        }
         if (o.scale - 1.0).abs() > 1e-3 {
             let axis = |v: f32| {
                 let mut a = mg_gff::Struct::new(0);
@@ -280,14 +382,14 @@ fn crossing(a: &Corner, b: &Corner, axis: usize, at: f32) -> Corner {
     let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
     let t = (at - a.0[axis]) / (b.0[axis] - a.0[axis]);
     let mut p = [0.0; 3];
-    for k in 0..3 {
-        p[k] = a.0[k] + (b.0[k] - a.0[k]) * t;
+    for (k, value) in p.iter_mut().enumerate() {
+        *value = a.0[k] + (b.0[k] - a.0[k]) * t;
     }
     p[axis] = at;
     // (The normal as the texture coordinates, then made unit again: the cut's corners shade as the surface between its ends.)
     let mut n = [0.0; 3];
-    for k in 0..3 {
-        n[k] = a.2[k] + (b.2[k] - a.2[k]) * t;
+    for (k, value) in n.iter_mut().enumerate() {
+        *value = a.2[k] + (b.2[k] - a.2[k]) * t;
     }
     let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
     if len > 0.0 {
@@ -388,15 +490,84 @@ mod tests {
             baked: true,
             appearance: None,
             id: None,
+            top: None,
         };
         let list = [o("ls_no_such_mdl", 5.0), o("ls_no_such_mdl", 15.0), o("ls_nor_this_one", 25.0)];
-        let scene = build(&list, 0, [30.0, 10.0], false);
+        let scene = build(&list, 0, [30.0, 10.0], false, false);
         // (Kept in the list: the generator matches objects to the area's by index.)
         assert_eq!(scene.objects.len(), 3);
         assert!(scene.objects.iter().all(|p| p.positions.is_empty() && p.footprint.is_empty()));
         assert_eq!(scene.objects[1].min, [15.0, 5.0, 0.0]);
         assert_eq!(scene.missing, ["ls_no_such_mdl", "ls_nor_this_one"]);
         assert!(!scene.blocks(5.0, 5.0));
+    }
+
+    #[test]
+    fn a_walkable_top_is_walked_where_it_covers_and_blocks_only_where_it_doesn_t() {
+        // A 2 m box 1 m high, its footprint 3 m wide (wider than its top), and a plain one beside it.
+        let quad = |z: f32, x0: f32, x1: f32| vec![[x0, -1.0, z], [x1, -1.0, z], [x1, 1.0, z], [x0, -1.0, z], [x1, 1.0, z], [x0, 1.0, z]];
+        let mut f = Flat::default();
+        f.mesh.positions =
+            [quad(1.0, -1.0, 1.0), quad(0.0, -1.0, 1.0), vec![[-1.0, -1.0, 0.0], [-1.0, -1.0, 1.0], [-1.0, 1.0, 1.0]]].concat();
+        f.mesh.footprint = vec![[[-1.5, -1.5], [1.5, -1.5], [1.5, 1.5]], [[-1.5, -1.5], [1.5, 1.5], [-1.5, 1.5]]];
+        let f = Arc::new(f);
+        let o = |x: f32, top: Option<u32>, baked: bool| Object {
+            model: "box".into(),
+            x,
+            y: 5.0,
+            z: 0.5,
+            bearing: 0.0,
+            scale: 1.0,
+            solid: true,
+            baked,
+            appearance: None,
+            id: None,
+            top,
+        };
+        let list = [o(5.0, Some(5), true), o(15.0, None, true), o(25.0, Some(5), false)];
+        let scene = build_with(&list, 0, [30.0, 10.0], false, false, &|_| Ok(f.clone()));
+        // The highest face, whichever way it winds; nothing off the top.
+        assert_eq!(scene.top_at(5.5, 5.5), Some((1.5, 5)));
+        assert_eq!(scene.top_at(6.2, 5.0), None);
+        assert!(!scene.blocks(5.5, 5.5) && scene.blocks(6.2, 5.0), "its footprint blocks only past its top");
+        assert!(scene.blocks(15.5, 5.5) && scene.top_at(15.5, 5.5).is_none(), "the plain one only blocks");
+        assert!(scene.blocks(25.5, 5.5) && scene.top_at(25.5, 5.5).is_none(), "a placeable's top isn't walked: its walkmesh blocks");
+        assert!(scene.near_top(6.5, 5.0, 0.5) && !scene.near_top(15.0, 5.0, 0.5));
+    }
+
+    #[test]
+    fn trees_as_placeables_takes_only_tall_objects_inside_the_area_out_of_the_tiles() {
+        // A 6 m tree and a 2 m bush, as boxes of one triangle each.
+        let model = |h: f32| {
+            let mut f = Flat::default();
+            f.mesh.positions = vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, h]];
+            f.mesh.footprint = vec![[[-1.0, -1.0], [1.0, -1.0], [0.0, 1.0]]];
+            Arc::new(f)
+        };
+        let (tree, bush) = (model(6.0), model(2.0));
+        let o = |m: &str, x: f32, appearance: Option<u32>| Object {
+            model: m.into(),
+            x,
+            y: 5.0,
+            z: 0.0,
+            bearing: 0.0,
+            scale: 1.0,
+            solid: true,
+            baked: true,
+            appearance,
+            id: Some(1),
+            top: None,
+        };
+        let list = [o("tree", 5.0, Some(1)), o("bush", 15.0, Some(2)), o("tree", 35.0, Some(1)), o("tree", 25.0, None)];
+        let load = |m: &str| Ok(if m == "tree" { tree.clone() } else { bush.clone() });
+        let placeable =
+            |trees| build_with(&list, 0, [30.0, 10.0], true, trees, &load).objects.iter().map(|p| p.placeable).collect::<Vec<_>>();
+        assert_eq!(placeable(false), [false; 4], "off: all baked, as before");
+        // The bush stays baked, the halo's tree too (a placeable can't stand past the edge), and one with no placeables.2da row.
+        assert_eq!(placeable(true), [true, false, false, false]);
+        let scene = build_with(&list, 0, [30.0, 10.0], true, true, &load);
+        assert!(scene.objects[0].baked, "it is still baked for shadows (occluders.rs takes the baked ones)");
+        assert!(scene.blocks(5.0, 4.5), "and blocks walking");
     }
 
     #[test]

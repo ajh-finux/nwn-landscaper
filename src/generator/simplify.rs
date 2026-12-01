@@ -5,7 +5,8 @@
 //!
 //! [`super::grid`] puts a vertex every 0.5 m: 441 vertices and 800 faces a tile, flat meadow or not. [`ground`] collapses vertices
 //! into a neighbour (one edge at a time) while the drawn ground stays as it was, measured on the 0.25 m lattice of the grid's
-//! vertices and edge middles: the height within [`HEIGHT`], the shading normal and the triplanar blend normal within [`ANGLE`],
+//! vertices and edge middles: the height within [`HEIGHT`], the shading normal and the triplanar blend normal within [`ANGLE`]
+//! ([`FINE_HEIGHT`] and [`FINE_ANGLE`] near water, where a centimetre moves the shoreline),
 //! and each face's texture side and surface (the game's grass) those of the grid faces under it. Every vertex kept is a grid vertex
 //! with its own height, normal and texture coordinates, and the texture coordinates are linear across the ground (a picture over the
 //! tile's square, or a library texture from one side), so the texture lies where it did. The tile's border keeps every vertex, so
@@ -13,19 +14,44 @@
 
 use super::{Grid, TILE, WALKABLE_NZ, normal_z};
 
-/// How far the simplified ground may stray up or down from the grid's (m): 1 cm, half a pixel at most at the game's default camera
-/// (about 10 m off, a pixel about 2 cm across at 1080 lines). Objects and creatures stand on the walkmesh, not on this. Measured on
-/// the snowy pass showcase: 85,798 ground triangles at 0.5 cm, 58,260 at 1 cm, 40,040 at 2 cm (140,008 unsimplified).
-pub(super) const HEIGHT: f32 = 0.01;
+/// How far the simplified ground may stray up or down from the grid's (m): 2 cm, about a pixel at the game's default camera (about
+/// 10 m off, a pixel about 2 cm across at 1080 lines). Objects and creatures stand on the walkmesh, not on this. Measured on the
+/// snowy pass showcase: 85,798 ground triangles at 0.5 cm, 58,260 at 1 cm, 40,040 at 2 cm (140,008 unsimplified).
+pub(super) const HEIGHT: f32 = 0.02;
 
-/// How far the normals the game lights the ground with (and the triplanar blend's) may turn from the grid's: 1 degree, about 1.7%
-/// of a light's strength at most. 3 degrees took the snowy pass from 58,260 ground triangles to 53,542 only.
-pub(super) const ANGLE: f32 = 1.0;
+/// How far the normals the game lights the ground with (and the triplanar blend's) may turn from the grid's: 3 degrees, about 5% of
+/// a light's strength at most. With 2 cm, 3 degrees takes the showcases' rolling and steep tiles from 271 and 327 ground
+/// triangles to 145 and 176 (1 cm and 1 degree), with no change seen in game stills (tile-bytes study, 2026-11-30).
+pub(super) const ANGLE: f32 = 3.0;
 
-/// [`HEIGHT`] (m) and [`ANGLE`] (degrees), or LS_GROUND_HEIGHT and LS_GROUND_ANGLE (experiments).
-fn tolerances() -> (f32, f32) {
-    let read = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-    (read("LS_GROUND_HEIGHT", HEIGHT), read("LS_GROUND_ANGLE", ANGLE))
+/// [`HEIGHT`] and [`ANGLE`] on ground near water ([`Look::fine`]): the shoreline is where the ground crosses the water's level, so
+/// on a gentle bank 2 cm of height moved it by a pixel all along the shore (lsvale).
+pub(super) const FINE_HEIGHT: f32 = 0.01;
+pub(super) const FINE_ANGLE: f32 = 1.0;
+
+/// How far a simplified walkmesh may stray from the plan's (m): 2 cm, where creatures' feet stand. On the rugged test terrain the
+/// server's routes moved with the triangulation at 3 cm (77 of 900 stuck against 71) but not at 2 cm (53); [`FINE_HEIGHT`] with
+/// LS_FINE_MESHES.
+pub(super) const WALK_HEIGHT: f32 = 0.02;
+
+/// LS_FINE_MESHES: the tolerances before 2026-11-30 (ground 1 cm and 1 degree everywhere, walkmesh 1 cm with its border kept).
+pub(super) fn fine_meshes() -> bool {
+    std::env::var_os("LS_FINE_MESHES").is_some()
+}
+
+/// The ground's (height in m, angle in degrees) away from water and near it: LS_GROUND_HEIGHT and LS_GROUND_ANGLE (experiments)
+/// set both.
+fn tolerances() -> [(f32, f32); 2] {
+    let read = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f32>().ok());
+    let fine = (FINE_HEIGHT, FINE_ANGLE);
+    let coarse = if fine_meshes() { fine } else { (HEIGHT, ANGLE) };
+    match (read("LS_GROUND_HEIGHT"), read("LS_GROUND_ANGLE")) {
+        (None, None) => [coarse, fine],
+        (h, a) => {
+            let t = (h.unwrap_or(coarse.0), a.unwrap_or(coarse.1));
+            [t, t]
+        }
+    }
 }
 
 /// What [`ground`] reads of the tile besides its grid.
@@ -39,6 +65,8 @@ pub(super) struct Look<'a> {
     pub(super) blend: Option<&'a dyn Fn([f32; 3]) -> [f32; 3]>,
     /// What a face is drawn as besides its shape: its texture side and its surface. A merged face must match every face under it.
     pub(super) key: &'a dyn Fn([[f32; 3]; 3]) -> u32,
+    /// Whether a point of the ground (tile coordinates) keeps [`FINE_HEIGHT`] and [`FINE_ANGLE`]: near water.
+    pub(super) fine: Option<&'a dyn Fn([f32; 3]) -> bool>,
 }
 
 /// The faces `faces` of `g` (the tile's walkable ground) with as few triangles as keep its look.
@@ -71,6 +99,7 @@ pub(super) fn ground(g: &Grid, faces: &[[u32; 3]], look: &Look<'_>) -> Vec<[u32;
     let mut lat_z = vec![0f32; lattice * lattice];
     let mut lat_n = vec![[0f32; 3]; lattice * lattice];
     let mut lat_b = vec![[0f32; 3]; lattice * lattice];
+    let mut lat_fine = vec![false; lattice * lattice];
     for b in 0..lattice {
         for a in 0..lattice {
             // The one or two grid vertices this lattice point lies between (a cell's middle: on its diagonal, as grid() cuts it).
@@ -84,6 +113,9 @@ pub(super) fn ground(g: &Grid, faces: &[[u32; 3]], look: &Look<'_>) -> Vec<[u32;
             if let Some(bl) = &vert_blend {
                 lat_b[k] = mix(bl[p], bl[q]);
             }
+            if let Some(fine) = look.fine {
+                lat_fine[k] = fine([a as f32 * half - TILE / 2.0, b as f32 * half - TILE / 2.0, lat_z[k]]);
+            }
         }
     }
     // Each grid face's key, by cell and half (0: south-east of the diagonal, 1: north-west), as grid() makes them.
@@ -94,8 +126,8 @@ pub(super) fn ground(g: &Grid, faces: &[[u32; 3]], look: &Look<'_>) -> Vec<[u32;
             cell_tris(i, j).map(|t| if t.iter().all(|&v| regular[v]) { (look.key)(t.map(|v| g.verts[v])) } else { u32::MAX })
         })
         .collect();
-    let (height, angle) = tolerances();
-    let cos_max = angle.to_radians().cos();
+    // (height, 1 - cos angle) away from water and near it.
+    let limits = tolerances().map(|(h, a)| (h, 1.0 - a.to_radians().cos()));
 
     let mut tris: Vec<[u32; 3]> = faces.to_vec();
     let mut alive = vec![true; tris.len()];
@@ -142,6 +174,7 @@ pub(super) fn ground(g: &Grid, faces: &[[u32; 3]], look: &Look<'_>) -> Vec<[u32;
                     continue;
                 }
                 let k = b * lattice + a;
+                let (height, turn_max) = limits[usize::from(lat_fine[k])];
                 let z = l[0] * corners[0][2] + l[1] * corners[1][2] + l[2] * corners[2][2];
                 worst = worst.max((z - lat_z[k]).abs() / height);
                 if worst > 1.0 {
@@ -152,7 +185,7 @@ pub(super) fn ground(g: &Grid, faces: &[[u32; 3]], look: &Look<'_>) -> Vec<[u32;
                     unit([0, 1, 2].map(|c| l[0] * s[0][c] + l[1] * s[1][c] + l[2] * s[2][c]))
                 };
                 let dot = |u: [f32; 3], w: [f32; 3]| u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
-                let turn = |d: f32| (1.0 - d.min(1.0)) / (1.0 - cos_max);
+                let turn = |d: f32| (1.0 - d.min(1.0)) / turn_max;
                 worst = worst.max(turn(dot(mix(&vert_normal), lat_n[k])));
                 if let Some(bl) = &vert_blend {
                     worst = worst.max(turn(dot(mix(bl), lat_b[k])));
@@ -247,12 +280,20 @@ pub(super) fn ground(g: &Grid, faces: &[[u32; 3]], look: &Look<'_>) -> Vec<[u32;
 }
 
 /// A tile's walkmesh (tile-centred `verts`, `faces` with their surfacemat.2da rows) with fewer faces where it is plain. The same
-/// collapses as [`ground`], checked against the walkmesh as the plan made it: heights within [`HEIGHT`] of it everywhere (at its
-/// vertices and where its edges cross the new faces' sides, where the gap between two such meshes is largest), and a vertex
+/// collapses as [`ground`], checked against the walkmesh as the plan made it: heights within [`WALK_HEIGHT`] of it everywhere (at
+/// its vertices and where its edges cross the new faces' sides, where the gap between two such meshes is largest), and a vertex
 /// moves only from among faces of one surface, so every boundary between surfaces (walk sounds, water, not walkable) stays where
-/// it was. The tile's border keeps every vertex, so the neighbour's walkmesh meets it. Kept vertices keep their index order.
+/// it was. A border vertex moves only along its side and the corners stay: the game crosses tiles by position, not by shared
+/// vertices, and both tiles keep each walkability boundary on their edge (seams.rs makes them agree). Kept vertices keep their
+/// index order.
 pub(super) fn walkmesh(verts: &[[f32; 3]], faces: &[([u32; 3], u32)]) -> (Vec<[f32; 3]>, Vec<([u32; 3], u32)>) {
+    let fine = fine_meshes();
+    let limit = if fine { FINE_HEIGHT } else { WALK_HEIGHT };
     let on_border = |p: [f32; 3]| p[0].abs() >= TILE / 2.0 - 1e-4 || p[1].abs() >= TILE / 2.0 - 1e-4;
+    let corner = |p: [f32; 3]| p[0].abs() >= TILE / 2.0 - 1e-4 && p[1].abs() >= TILE / 2.0 - 1e-4;
+    let same_side = |p: [f32; 3], q: [f32; 3]| {
+        (p[0].abs() >= TILE / 2.0 - 1e-4 && (q[0] - p[0]).abs() < 1e-4) || (p[1].abs() >= TILE / 2.0 - 1e-4 && (q[1] - p[1]).abs() < 1e-4)
+    };
     let mut lines: Vec<(u32, u32)> =
         faces.iter().flat_map(|(t, _)| [0, 1, 2].map(|k| (t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3])))).collect();
     lines.sort_unstable();
@@ -277,7 +318,7 @@ pub(super) fn walkmesh(verts: &[[f32; 3]], faces: &[([u32; 3], u32)]) -> (Vec<[f
         for q in verts.iter().filter(|q| near(**q)) {
             let (l, z) = z_at(q[0], q[1]);
             if l.iter().all(|&c| c >= -1e-5) {
-                worst = worst.max((z - q[2]).abs() / HEIGHT);
+                worst = worst.max((z - q[2]).abs() / limit);
             }
         }
         for &(a, b) in &lines {
@@ -295,7 +336,7 @@ pub(super) fn walkmesh(verts: &[[f32; 3]], faces: &[([u32; 3], u32)]) -> (Vec<[f
                 let r = ((a[0] - s0[0]) * (s1[1] - s0[1]) - (a[1] - s0[1]) * (s1[0] - s0[0])) / d;
                 if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&r) {
                     let gap = (s0[2] + s * (s1[2] - s0[2])) - (a[2] + r * (b[2] - a[2]));
-                    worst = worst.max(gap.abs() / HEIGHT);
+                    worst = worst.max(gap.abs() / limit);
                 }
             }
         }
@@ -313,13 +354,15 @@ pub(super) fn walkmesh(verts: &[[f32; 3]], faces: &[([u32; 3], u32)]) -> (Vec<[f
     loop {
         let mut changed = false;
         for v in 0..verts.len() as u32 {
-            if on_border(verts[v as usize]) {
+            let p = verts[v as usize];
+            let border = on_border(p);
+            if border && (fine || corner(p)) {
                 continue;
             }
             let mine: Vec<usize> = of_vertex[v as usize].iter().copied().filter(|&f| alive[f]).collect();
             let Some(&first) = mine.first() else { continue };
             let surface = tris[first].1;
-            if mine.len() < 3 || mine.iter().any(|&f| tris[f].1 != surface) {
+            if (!border && mine.len() < 3) || mine.iter().any(|&f| tris[f].1 != surface) {
                 continue;
             }
             let edges: Vec<(u32, u32)> = mine
@@ -330,12 +373,22 @@ pub(super) fn walkmesh(verts: &[[f32; 3]], faces: &[([u32; 3], u32)]) -> (Vec<[f
                     (t[(k + 1) % 3], t[(k + 2) % 3])
                 })
                 .collect();
-            if !edges.iter().all(|e| edges.iter().filter(|o| o.0 == e.1).count() == 1) {
+            // Inside: a closed ring, into any of it. On the border: an open fan from one neighbour on the side to the other.
+            let targets: Vec<u32> = if border {
+                let starts: Vec<u32> = edges.iter().filter(|e| !edges.iter().any(|o| o.1 == e.0)).map(|e| e.0).collect();
+                let ends: Vec<u32> = edges.iter().filter(|e| !edges.iter().any(|o| o.0 == e.1)).map(|e| e.1).collect();
+                match (&starts[..], &ends[..]) {
+                    (&[a], &[b]) if same_side(p, verts[a as usize]) && same_side(p, verts[b as usize]) => vec![a, b],
+                    _ => continue,
+                }
+            } else if edges.iter().all(|e| edges.iter().filter(|o| o.0 == e.1).count() == 1) {
+                edges.iter().map(|e| e.0).collect()
+            } else {
                 continue;
-            }
-            let sign = cross(verts[v as usize], verts[edges[0].0 as usize], verts[edges[0].1 as usize]).signum();
+            };
+            let sign = cross(p, verts[edges[0].0 as usize], verts[edges[0].1 as usize]).signum();
             let mut best: Option<(f32, u32)> = None;
-            for &(u, _) in &edges {
+            for u in targets {
                 let mut worst = 0f32;
                 let ok = edges.iter().filter(|e| e.0 != u && e.1 != u).all(|&(a, b)| match check([u, a, b], sign) {
                     Some(w) => {
@@ -409,7 +462,12 @@ mod tests {
     }
 
     fn look<'a>(key: &'a dyn Fn([[f32; 3]; 3]) -> u32) -> Look<'a> {
-        Look { cells: 20, step: 0.5, normal: &|_| [0.0, 0.0, 1.0], blend: None, key }
+        Look { cells: 20, step: 0.5, normal: &|_| [0.0, 0.0, 1.0], blend: None, key, fine: None }
+    }
+
+    /// The largest height gap between the grid and the simplified ground at the grid's vertices.
+    fn worst_gap(g: &Grid, out: &[[u32; 3]]) -> f32 {
+        g.verts.iter().map(|v| (out.iter().find_map(|&t| height_in(g, t, v[0], v[1])).expect("covered") - v[2]).abs()).fold(0.0, f32::max)
     }
 
     #[test]
@@ -433,6 +491,19 @@ mod tests {
             let z = out.iter().find_map(|&t| height_in(&g, t, v[0], v[1])).expect("covered");
             assert!((z - v[2]).abs() <= HEIGHT + 1e-5, "{v:?}: {z}");
         }
+    }
+
+    #[test]
+    fn ground_near_water_keeps_the_finer_tolerance() {
+        // A gentle bank: 2 cm would move where it meets the water.
+        let bank = |x: f32, y: f32| 0.04 * x + 0.02 * (x * 1.3).sin() + 0.015 * (y * 0.9).cos();
+        let g = grid_of(20, 0.5, bank);
+        let coarse = ground(&g, &g.tris, &look(&|_| 0));
+        let wet = |_: [f32; 3]| true;
+        let fine = ground(&g, &g.tris, &Look { fine: Some(&wet), ..look(&|_| 0) });
+        assert!(fine.len() > coarse.len(), "{} near water, {} away", fine.len(), coarse.len());
+        assert!(worst_gap(&g, &fine) <= FINE_HEIGHT + 1e-5);
+        assert!(worst_gap(&g, &coarse) <= HEIGHT + 1e-5);
     }
 
     #[test]
@@ -475,12 +546,11 @@ mod tests {
     }
 
     #[test]
-    fn a_flat_walkmesh_keeps_only_its_border() {
+    fn a_flat_walkmesh_keeps_only_its_corners() {
         let (verts, faces) = walk_of(|_, _| 0.25, |_, _| 3);
         let (v, f) = walkmesh(&verts, &faces);
-        // 64 border vertices and none inside: 62 triangles fill the square, every one still turning the same way.
-        assert_eq!((v.len(), f.len()), (64, 62));
-        assert_eq!(border(&v), border(&verts));
+        // Its border thinned along each side too: two triangles fill the square, every one still turning the same way.
+        assert_eq!((v.len(), f.len()), (4, 2));
         let g = Grid { verts: v.clone(), tris: Vec::new() };
         let area: f32 = f.iter().map(|(t, _)| area_xy(&g, *t)).sum();
         assert!((area - 100.0).abs() < 1e-3, "{area}");
@@ -488,19 +558,22 @@ mod tests {
     }
 
     #[test]
-    fn a_walkmesh_stays_within_a_centimetre_and_keeps_its_border() {
-        let bump = |x: f32, y: f32| 0.6 * (-(x * x + y * y) / 3.0).exp() + 0.05 * x;
+    fn a_walkmesh_stays_within_its_tolerance_and_on_its_border() {
+        let bump = |x: f32, y: f32| 0.6 * (-(x * x + y * y) / 3.0).exp() + 0.05 * x + 0.1 * (y * 0.7).sin();
         let (verts, faces) = walk_of(bump, |_, _| 3);
         let (v, f) = walkmesh(&verts, &faces);
-        assert!(f.len() > 62 && f.len() < faces.len(), "{}", f.len());
-        assert_eq!(border(&v), border(&verts));
-        // At every sample, and between samples, within HEIGHT of the plan's walkmesh.
+        assert!(f.len() > 2 && f.len() < faces.len(), "{}", f.len());
+        // The border kept only some of its vertices, each where the plan had one, the corners among them.
+        let (now, was) = (border(&v), border(&verts));
+        assert!(now.len() < was.len() && now.iter().all(|p| was.contains(p)), "{} of {}", now.len(), was.len());
+        assert!(now.iter().filter(|p| p[0].abs() == 5000 && p[1].abs() == 5000).count() == 4);
+        // At every sample, and between samples (the border included), within WALK_HEIGHT of the plan's walkmesh.
         for j in 0..=64 {
             for i in 0..=64 {
                 let (x, y) = (i as f32 * 0.15625 - 5.0, j as f32 * 0.15625 - 5.0);
                 let (was, _) = walk_height(&verts, &faces, x, y).expect("covered before");
                 let (now, _) = walk_height(&v, &f, x, y).expect("covered after");
-                assert!((now - was).abs() <= HEIGHT + 1e-5, "({x}, {y}): {now} for {was}");
+                assert!((now - was).abs() <= WALK_HEIGHT + 1e-5, "({x}, {y}): {now} for {was}");
             }
         }
     }
@@ -520,6 +593,10 @@ mod tests {
         let (verts, faces) = walk_of(|_, _| 0.0, mat);
         let (v, f) = walkmesh(&verts, &faces);
         assert!(f.len() < faces.len() / 2, "{}", f.len());
+        // Where the strip meets grass on the tile's east and west edges, both tiles keep a vertex.
+        for x in [-5000, 5000] {
+            assert!(border(&v).contains(&[x, 3125, 0]), "{x}");
+        }
         for j in 0..64 {
             for i in 0..64 {
                 let (x, y) = (i as f32 * 0.15625 - 4.99, j as f32 * 0.15625 - 4.97);

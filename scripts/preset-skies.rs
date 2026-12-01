@@ -226,8 +226,8 @@ fn gradient(fog: [f32; 3], diffuse: [f32; 3]) -> Rgba {
         let c = mix(fog, top, t * t * (3.0 - 2.0 * t));
         for x in 0..w {
             let i = ((y * w + x) * 4) as usize;
-            for k in 0..3 {
-                img.data[i + k] = (c[k] + 0.5).clamp(0.0, 255.0) as u8;
+            for (k, value) in c.iter().copied().enumerate() {
+                img.data[i + k] = (value + 0.5).clamp(0.0, 255.0) as u8;
             }
             img.data[i + 3] = 255;
         }

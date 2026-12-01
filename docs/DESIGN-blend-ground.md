@@ -1,9 +1,10 @@
 # Blended ground: the ground drawn in the shader
 
-Status: an area's choice since 2026-11-29, off by default: **Ground** in the editor's **Sky & fog** panel, `"ground": "blended"`
-in the area's `atmosphere` (atmosphere.rs, `Ground`); the handbook's [Ground where textures meet](handbook/atmosphere.md#ground-where-textures-meet)
-is the builder's side. `LS_BLEND_GROUND=1` or `=0` overrides every area's choice, for testing. Written 2026-11-28 for the
-prototype (branch `proto/blend-ground`); the measurements and stills below are the prototype's unless they say otherwise.
+Status: an area's choice since 2026-11-29, and the default since 2026-11-30: **Ground where textures meet** in the editor's
+**Export settings** dialog, `"ground": "baked"` or `"blended"` in the area's `export` (export_settings.rs; an area set before
+keeps it in `atmosphere`); the handbook's [Ground where textures meet](handbook/export.md#ground-where-textures-meet) is the
+builder's side. `LS_BLEND_GROUND=1` or `=0` overrides every area's choice, for testing. Written 2026-11-28 for the prototype
+(branch `proto/blend-ground`); the measurements and stills below are the prototype's unless they say otherwise.
 
 A tile painted with more than one texture gets its own 512 px picture (171 KB in the hak), and so does each halo square of the edge
 scenery's first ring. This prototype draws those tiles in the game's shader instead, from the shared library textures and a small
@@ -12,7 +13,8 @@ scenery's first ring. This prototype draws those tiles in the game's shader inst
 ## How it works
 
 - **Score map** (`painter.rs`, `score_maps`): 64 by 64 texels over the tile (16 cm each), corner to corner, so neighbouring tiles share
-  their border texels and agree there. One RGBA TGA holds four paints; a tile of five to eight paints gets a second map. A channel is
+  their border texels and agree there. One TGA holds four paints; a tile of five to eight paints gets a second map. A map of three
+  paints or fewer is a 24-bit TGA, as the shader reads no channel past the tile's paints (`lsCount`). A channel is
   the paint's smoothed weight there (soft.rs's `mix`) plus, on a broken edge, its noise (soft.rs's `fbm`): both change over half a
   metre or more, so 16 cm texels and the GPU's bilinear filter carry them. An absent paint reads the range's floor.
 - **Shader** (`shared.rs`, `ls_bl_fs`, `ls_bl8_fs`; `ls_blf_fs`, `ls_blf8_fs` with the edge scenery's fade): each paint's library
@@ -116,4 +118,27 @@ Game client stills on xora (Mesa software rendering: no anti-aliasing or dynamic
   mesh's own texture (its middle's paint), not the blend.
 - **Halo fallback**: the halo mesh's own bitmap names its material, with no picture behind it, so viewers without the shader show
   nothing past the edge.
-- **Score map size**: 64 px; `LS_BLEND_MAP` changes it. Not compressed (16 KB a tile).
+- **Score map size**: 64 px; `LS_BLEND_MAP` changes it. 12 KB for two or three paints, 16 KB for four; see "Score map encoding".
+
+## Score map encoding
+
+Measured 2026-11-30 (burst server, the showcase areas exported blended). Each candidate's weight error is the most a paint's
+weight changes against the 32-bit maps, as the shader weighs them (bilinear, softmax at tau; the light-and-dark term left out), at 4
+points a texel. Every map in the four areas has a broken edge.
+
+| | 32-bit TGA | 24-bit where it can be | DXT5 | 32 px | 16 px |
+|---|---|---|---|---|---|
+| lsplains maps | 3.89 MB | 3.10 MB | 1.31 MB | 0.78 MB | 0.20 MB |
+| the same, each file zstd | 1.14 MB | 1.12 MB | 0.43 MB | 0.34 MB | 0.10 MB |
+| Most weight error | 0 | 0 | 0.97 | 0.41 | 0.96 |
+| Most weight error at a tile's border | 0 | 0 | 0.95 | 0.25 | 0.77 |
+
+- **24-bit TGA** (the default): the same texels in fewer bytes, so the same picture. The haks: lsplains 28.88 to 28.07 MB,
+  lscanyon 34.16 to 33.73 MB, lsvale 55.89 to 55.31 MB, lsdunes 29.15 to 27.87 MB. The download barely changes (each file
+  zstd: lsplains 12.75 to 12.66 MB), as a channel that holds the floor everywhere compresses to almost nothing.
+  `LS_SCORE_TGA32` writes 32-bit maps as before, and its haks are master's byte for byte.
+- **DXT5** and **smaller maps** flip the weights near an edge: a 0.04 tau turns a score error of a few levels into a different
+  paint. DXT5 quantises each 4 by 4 block alone, so two tiles' shared border texels decode differently and the seams show.
+  A map smaller only where it draws within half a level of the 64 px one found no such map: the broken edge's noise needs the
+  texels everywhere a paint shows.
+- **RLE TGA** would take lsplains' maps from 3.17 to 2.85 MB, if the game reads it; not tried.

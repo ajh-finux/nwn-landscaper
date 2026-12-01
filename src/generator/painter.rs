@@ -453,12 +453,24 @@ pub(super) fn score_map_name(tx: usize, ty: usize, k: usize) -> String {
 
 /// A 32-bit TGA (BGRA, rows from the bottom as [`mg_image::Rgba`] keeps them): a score map, whose channels are four scores.
 pub(super) fn tga32(img: &mg_image::Rgba) -> Vec<u8> {
+    tga(img, 4)
+}
+
+/// Score map `k` of a tile of `paints` paints as a TGA: 24-bit (BGR) when it holds three or fewer, a quarter smaller, as the
+/// shader reads no channel past the tile's paints (`lsCount`). LS_SCORE_TGA32: always 32-bit, as before.
+pub(super) fn score_tga(img: &mg_image::Rgba, paints: usize, k: usize) -> Vec<u8> {
+    let held = paints.saturating_sub(k * BLEND_PER_MAP).min(BLEND_PER_MAP);
+    tga(img, if held == BLEND_PER_MAP || std::env::var_os("LS_SCORE_TGA32").is_some() { 4 } else { 3 })
+}
+
+/// A TGA of `channels` 3 or 4 (BGR or BGRA, rows from the bottom).
+fn tga(img: &mg_image::Rgba, channels: usize) -> Vec<u8> {
     let mut out = vec![0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     out.extend((img.width as u16).to_le_bytes());
     out.extend((img.height as u16).to_le_bytes());
-    out.extend([32, 8]);
+    out.extend(if channels == 4 { [32, 8] } else { [24, 0] });
     for p in img.data.as_chunks::<4>().0 {
-        out.extend([p[2], p[1], p[0], p[3]]);
+        out.extend(&[p[2], p[1], p[0], p[3]][..channels]);
     }
     out
 }
@@ -580,9 +592,9 @@ fn digest(img: &mg_image::Rgba) -> [u8; 20] {
 /// another's), and on disk a few areas' worth (lsforest's 256 tiles take 44 MB).
 static BAKES: kept::Store = kept::Store::new("bakes", 256 << 20, if cfg!(target_family = "wasm") { 96 << 20 } else { 1 << 30 });
 
-/// Pixels a side of a tile's baked texture (LS_BAKE overrides).
+/// Pixels a side of a tile's baked texture: the loaded area's ground picture size (crate::export_settings; LS_BAKE overrides).
 pub(super) fn bake_size() -> u32 {
-    std::env::var("LS_BAKE").ok().and_then(|v| v.parse().ok()).filter(|v: &u32| v.is_power_of_two()).unwrap_or(512)
+    heightmap::current().map_or_else(|| crate::export_settings::Settings::of(None, None).picture, |hm| hm.export_settings().picture)
 }
 
 /// Pixels a side of a tile's minimap picture (as Moonglow renders them).
@@ -649,11 +661,11 @@ pub(super) const SHADOW_MAP: u32 = 64;
 /// Pixels a side of the shadow map of a tile baked objects shade (8 cm each): fronds and trunks need them.
 pub(super) const SHADOW_MAP_FINE: u32 = 128;
 
-/// The baked objects that may shade tile (tx, ty): their shadows towards the ground from as high as they stand over the area's
-/// lowest ground, the sky they hide around them, in the scene's order.
-fn shading(scene: &objects::Scene, tx: usize, ty: usize) -> Vec<&objects::Placed> {
+/// The baked objects that may shade square (i, j) (a tile, or a halo tile beyond the area: [`square_shadow_map`]): their shadows
+/// towards the ground from as high as they stand over the area's lowest ground, the sky they hide around them, in the scene's order.
+fn shading(scene: &objects::Scene, i: i64, j: i64) -> Vec<&objects::Placed> {
     let lowest = scene.lowest;
-    let (x0, y0, x1, y1) = (tx as f32 * TILE, ty as f32 * TILE, (tx + 1) as f32 * TILE, (ty + 1) as f32 * TILE);
+    let (x0, y0, x1, y1) = (i as f32 * TILE, j as f32 * TILE, (i + 1) as f32 * TILE, (j + 1) as f32 * TILE);
     // (The sun is towards (4000, 4500, 7000): a point h over the ground shades it 4/7 h west and 4.5/7 h south of itself.)
     let reach = shade::OBJECT_REACH;
     scene
@@ -667,39 +679,46 @@ fn shading(scene: &objects::Scene, tx: usize, ty: usize) -> Vec<&objects::Placed
         .collect()
 }
 
+/// Whether baked objects shade square (i, j), so its shadow map is cast by their triangles too.
+pub(super) fn objects_shade(i: i64, j: i64) -> bool {
+    objects::scene().is_some_and(|s| s.occluders().is_some() && !shading(&s, i, j).is_empty())
+}
+
 /// Pixels a side of tile (tx, ty)'s shadow map.
 pub(super) fn shadow_size(tx: usize, ty: usize) -> u32 {
-    match objects::scene() {
-        Some(s) if s.occluders().is_some() && !shading(&s, tx, ty).is_empty() => SHADOW_MAP_FINE,
-        _ => SHADOW_MAP,
-    }
+    if objects_shade(tx as i64, ty as i64) { SHADOW_MAP_FINE } else { SHADOW_MAP }
 }
 
 /// Tile (tx, ty)'s shadow map (see shade.rs): rows bottom first, over the tile's square as its second texture coordinates run. The
 /// last export's when the ground it is cast from hasn't changed.
 pub(super) fn shadow_map(tx: usize, ty: usize, strength: f32) -> mg_image::Rgba {
-    let Some(key) = shadow_key(tx, ty, strength) else { return draw_shadow_map(tx, ty, strength) };
-    let size = shadow_size(tx, ty);
+    square_shadow_map(tx as i64, ty as i64, shadow_size(tx, ty), strength)
+}
+
+/// The shadow map of square (i, j), `size` pixels a side: tile (i, j) counted from the area's south-west corner, negative or past
+/// its size for a halo tile (overhang.rs), whose ground meets the area's with the same shade.
+pub(super) fn square_shadow_map(i: i64, j: i64, size: u32, strength: f32) -> mg_image::Rgba {
+    let Some(key) = shadow_key(i, j, strength) else { return draw_shadow_map(i, j, size, strength) };
     if let Some(data) = SHADOWS.get(&key).filter(|d| d.len() == (size * size * 4) as usize) {
         return mg_image::Rgba { width: size, height: size, data };
     }
-    let map = draw_shadow_map(tx, ty, strength);
+    let map = draw_shadow_map(i, j, size, strength);
     SHADOWS.put(key, &map.data);
     map
 }
 
 /// Whether tile (tx, ty)'s shadow map is kept from a past export (an estimate's count: [`super::progress`]).
 pub(super) fn shadow_kept(tx: usize, ty: usize, strength: f32) -> bool {
-    shadow_key(tx, ty, strength).is_some_and(|k| SHADOWS.has(&k))
+    shadow_key(tx as i64, ty as i64, strength).is_some_and(|k| SHADOWS.has(&k))
 }
 
 /// The shadow maps of past exports, by [`shadow_key`] (64 KB a tile at the finer size).
 static SHADOWS: kept::Store = kept::Store::new("shadows", 32 << 20, if cfg!(target_family = "wasm") { 16 << 20 } else { 128 << 20 });
 
-/// A digest of everything tile (tx, ty)'s shadow map is cast from: the ground's heights as far as [`shade::shade_lit`] looks (13 m
+/// A digest of everything square (i, j)'s shadow map is cast from: the ground's heights as far as [`shade::shade_lit`] looks (13 m
 /// around, 80 m towards the sun), the baked objects that shade it (where they stand, their models' triangles and how their
 /// textures stop light), the entrances and the strength. None when it can't be kept: no painted terrain, or a debugging picture.
-fn shadow_key(tx: usize, ty: usize, strength: f32) -> Option<[u8; 20]> {
+fn shadow_key(tx: i64, ty: i64, strength: f32) -> Option<[u8; 20]> {
     use sha1::Digest;
     if std::env::var_os("LS_SHADOW_DEBUG").is_some() {
         return None;
@@ -707,6 +726,7 @@ fn shadow_key(tx: usize, ty: usize, strength: f32) -> Option<[u8; 20]> {
     let hm = heightmap::current()?;
     let mut h = sha1::Sha1::new();
     h.update(SHADOW_VERSION.to_le_bytes());
+    // (A tile's index as it always was; a halo tile's below 0 wraps, so none is another's.)
     for v in [tx as u64, ty as u64, hm.width as u64, hm.height as u64, u64::from(hm.underground)] {
         h.update(v.to_le_bytes());
     }
@@ -866,14 +886,14 @@ fn fill_unseen(values: Vec<Option<f32>>, size: usize) -> Vec<f32> {
 /// Points a tile side the sky the objects hide is sampled at (32 cm apart): it changes slowly.
 const SKY_GRID: usize = 32;
 
-/// A seed for point (i, j) of a grid of `n` a tile, from tile (tx, ty): the same from whichever tile asks.
-fn seed(tx: usize, ty: usize, n: usize, i: i64, j: i64) -> u32 {
-    let (gi, gj) = ((tx as i64 * n as i64 + i) as u32, (ty as i64 * n as i64 + j) as u32);
+/// A seed for point (i, j) of a grid of `n` a tile, from square (tx, ty): the same from whichever square asks.
+fn seed(tx: i64, ty: i64, n: usize, i: i64, j: i64) -> u32 {
+    let (gi, gj) = ((tx * n as i64 + i) as u32, (ty * n as i64 + j) as u32);
     gi.wrapping_mul(0x9E37_79B1) ^ gj.wrapping_mul(0x85EB_CA77).rotate_left(13) ^ (n as u32).wrapping_mul(0xC2B2_AE35)
 }
 
-/// Tile (tx, ty)'s shadow map, drawn.
-fn draw_shadow_map(tx: usize, ty: usize, strength: f32) -> mg_image::Rgba {
+/// Square (tx, ty)'s shadow map, `size` pixels a side, drawn.
+fn draw_shadow_map(tx: i64, ty: i64, size: u32, strength: f32) -> mg_image::Rgba {
     let (ox, oy) = (tx as f32 * TILE, ty as f32 * TILE);
     // Read once a map, not once a pixel: each pixel samples the ground a few hundred times. LS_SHADOW_DEBUG: a 1 m checkerboard
     // instead, to see whether the client runs the shadow shader at all. LS_SHADOW_DEBUG=corner: an L in each tile's south-west corner
@@ -889,42 +909,8 @@ fn draw_shadow_map(tx: usize, ty: usize, strength: f32) -> mg_image::Rgba {
     let scene = objects::scene();
     let occluders =
         if debug.is_none() { scene.as_ref().filter(|s| !shading(s, tx, ty).is_empty()).and_then(|s| s.occluders()) } else { None };
-    let size = shadow_size(tx, ty);
+    let values = cast(tx, ty, size, strength, sun, occluders, &ground);
     let texel = TILE / size as f32;
-    let fine = occluders.map(|o| {
-        let shut = Shut::new(o, (ox, oy), &ground);
-        let coarse =
-            Grid::new(
-                (ox, oy),
-                SHADOW_MAP as usize,
-                1,
-                |_, _, x, y| {
-                    if shut.all(x, y, 2) { [0.0; 2] } else { shade::terrain(x, y, sun, &ground) }
-                },
-            );
-        let sky = Grid::new((ox, oy), SKY_GRID, 2, |i, j, x, y| {
-            if shut.all(x, y, 3) {
-                return [1.0, 0.0];
-            }
-            [shade::sky_through(o, x, y, TILE / SKY_GRID as f32, seed(tx, ty, SKY_GRID, i, j), &ground), 0.0]
-        })
-        .blurred();
-        // Each texel's value, None where no one sees it.
-        let values: Vec<Option<f32>> = (0..size * size)
-            .map(|k| {
-                let (px, py) = (k % size, k / size);
-                let (x, y) = (ox + (px as f32 + 0.5) * texel, oy + (py as f32 + 0.5) * texel);
-                if shut.all(x, y, 1) {
-                    return None;
-                }
-                // (Underground there is no sun: objects only hide the sky, as the terrain does.)
-                let lit =
-                    if sun { shade::sun_through(o, x, y, texel, seed(tx, ty, size as usize, px.into(), py.into()), &ground) } else { 1.0 };
-                Some(shade::combine(strength, coarse.at(x, y), shade::Through { sun: lit, sky: sky.at(x, y)[0] }))
-            })
-            .collect();
-        fill_unseen(values, size as usize)
-    });
     paint::picture(size, size, |px, py| {
         let (x, y) = (ox + (px as f32 + 0.5) * texel, oy + (py as f32 + 0.5) * texel);
         match debug.as_deref() {
@@ -950,12 +936,65 @@ fn draw_shadow_map(tx: usize, ty: usize, strength: f32) -> mg_image::Rgba {
             }
             None => {}
         }
-        let v = match &fine {
-            Some(values) => values[(py * size + px) as usize],
-            None => shade::shade_lit(x, y, strength, sun, &ground),
-        };
-        let v = v * entrance::darkness(x, y);
+        let v = values[(py * size + px) as usize] * entrance::darkness(x, y);
         [v, v, v]
+    })
+}
+
+/// Square (tx, ty)'s shade, `size` texels a side (rows from the south), from the `ground` and the `occluders` near it: the shadow
+/// map's values before an entrance darkens them.
+fn cast(
+    tx: i64,
+    ty: i64,
+    size: u32,
+    strength: f32,
+    sun: bool,
+    occluders: Option<&crate::occluders::Occluders>,
+    ground: &dyn Fn(f32, f32) -> f32,
+) -> Vec<f32> {
+    let (ox, oy) = (tx as f32 * TILE, ty as f32 * TILE);
+    let texel = TILE / size as f32;
+    let fine = occluders.map(|o| {
+        let shut = Shut::new(o, (ox, oy), ground);
+        let coarse =
+            Grid::new(
+                (ox, oy),
+                SHADOW_MAP as usize,
+                1,
+                |_, _, x, y| {
+                    if shut.all(x, y, 2) { [0.0; 2] } else { shade::terrain(x, y, sun, ground) }
+                },
+            );
+        let sky = Grid::new((ox, oy), SKY_GRID, 2, |i, j, x, y| {
+            if shut.all(x, y, 3) {
+                return [1.0, 0.0];
+            }
+            [shade::sky_through(o, x, y, TILE / SKY_GRID as f32, seed(tx, ty, SKY_GRID, i, j), ground), 0.0]
+        })
+        .blurred();
+        // Each texel's value, None where no one sees it.
+        let values: Vec<Option<f32>> = (0..size * size)
+            .map(|k| {
+                let (px, py) = (k % size, k / size);
+                let (x, y) = (ox + (px as f32 + 0.5) * texel, oy + (py as f32 + 0.5) * texel);
+                if shut.all(x, y, 1) {
+                    return None;
+                }
+                // (Underground there is no sun: objects only hide the sky, as the terrain does.)
+                let lit =
+                    if sun { shade::sun_through(o, x, y, texel, seed(tx, ty, size as usize, px.into(), py.into()), ground) } else { 1.0 };
+                Some(shade::combine(strength, coarse.at(x, y), shade::Through { sun: lit, sky: sky.at(x, y)[0] }))
+            })
+            .collect();
+        fill_unseen(values, size as usize)
+    });
+    fine.unwrap_or_else(|| {
+        (0..size * size)
+            .map(|k| {
+                let (x, y) = (ox + ((k % size) as f32 + 0.5) * texel, oy + ((k / size) as f32 + 0.5) * texel);
+                shade::shade_lit(x, y, strength, sun, ground)
+            })
+            .collect()
     })
 }
 
@@ -1046,9 +1085,9 @@ mod tests {
         if std::env::var_os("LS_BLEND_GROUND").is_some() {
             return; // (the switch overrides the area's choice)
         }
-        let baked = painter(|_, _| {});
+        let baked = painter(|hm, _| hm.export = Some(serde_json::json!({ "ground": "baked" })));
         assert!(baked.baked(1, 0) && baked.blend_paints(1, 0).is_none() && baked.blend_square(2, 0).is_none());
-        let p = painter(|hm, _| hm.atmosphere = Some(serde_json::json!({ "ground": "blended" })));
+        let p = painter(|hm, _| hm.export = Some(serde_json::json!({ "ground": "blended" })));
         let paints = p.blend_paints(1, 0).expect("a mixed tile is blended");
         assert_eq!(paints, [1, 0], "dirt covers most of the tile: in texture0, which the game reads as a tile of one texture");
         assert!(!p.baked(0, 0) && p.blend_paints(0, 0).is_none(), "a tile of one texture is drawn as before");
@@ -1061,6 +1100,13 @@ mod tests {
         // Its score map, in the paints' order: grass's channel (the second) high on its west edge, dirt's the floor (absent).
         let map = &p.score_maps(1, 0, &paints, 8)[0];
         assert!(map.data[1] > 150 && map.data[0] < 60, "{:?}", &map.data[..4]);
+        // Two paints: a 24-bit TGA that reads back the same two channels.
+        if std::env::var_os("LS_SCORE_TGA32").is_none() {
+            let tga = score_tga(map, paints.len(), 0);
+            assert_eq!((tga.len(), tga[16]), (18 + 8 * 8 * 3, 24));
+            let back = mg_image::read(mg_core::ResType::TGA, &tga).unwrap().to_rgba();
+            assert!(back.data.as_chunks::<4>().0.iter().zip(map.data.as_chunks::<4>().0).all(|(a, b)| a[..2] == b[..2]));
+        }
         // An import's picture can't be blended: baked as before.
         let imported = painter(|hm, t| {
             hm.atmosphere = Some(serde_json::json!({ "ground": "blended" }));
@@ -1102,5 +1148,66 @@ mod tests {
         assert_ne!(base, key(&painter(|hm, _| hm.palette[0] = "moss".into())), "its texture's id, which seeds the edge's noise");
         assert_ne!(base, painter(|_, _| {}).bake_key(0, 0, 256), "LS_BAKE");
         assert_ne!(base, painter(|_, _| {}).bake_key(1, 0, 512), "another tile");
+    }
+
+    /// A wall 20 m long, 1 m thick and `h` m tall over flat ground, its south face at `y`.
+    fn wall(y: f32, h: f32) -> crate::occluders::Occluders {
+        let (lo, hi) = ([-5.0, y, 0.0], [15.0, y + 1.0, h]);
+        let c = |i: usize| {
+            [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }]
+        };
+        let quads = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]];
+        let positions: Vec<[f32; 3]> = quads.iter().flat_map(|q| [q[0], q[1], q[2], q[0], q[2], q[3]].map(c)).collect();
+        let n = positions.len();
+        let placed = objects::Placed {
+            uvs: vec![[0.0; 2]; n],
+            normals: vec![[0.0, 0.0, 1.0]; n],
+            groups: vec![("ls_test_wall".into(), 0, n / 3, 0)],
+            positions,
+            glow: Vec::new(),
+            footprint: Vec::new(),
+            min: lo,
+            max: hi,
+            baked: true,
+            placeable: false,
+            halo: true,
+            what: "wall".into(),
+            model: [0; 20],
+        };
+        crate::occluders::Occluders::build(&[placed]).expect("a wall has triangles")
+    }
+
+    /// The mean of a map's row `py` over its middle columns.
+    fn row(values: &[f32], size: u32, py: u32) -> f32 {
+        let (a, b) = (size / 4, size * 3 / 4);
+        (a..b).map(|px| values[(py * size + px) as usize]).sum::<f32>() / (b - a) as f32
+    }
+
+    #[test]
+    fn an_object_past_the_edge_shades_the_halo_as_it_shades_the_area() {
+        // A 1 x 2 tile area, its north edge at y 20, a 10 m wall 2 m past it: its shadow falls south across the edge.
+        let (flat, occ, size) = (|_: f32, _: f32| 0.0, wall(22.0, 10.0), SHADOW_MAP);
+        let inside = cast(0, 1, size, 0.6, true, Some(&occ), &flat);
+        let beyond = cast(0, 2, size, 0.6, true, Some(&occ), &flat);
+        let (a, b) = (row(&inside, size, size - 1), row(&beyond, size, 0));
+        println!("just inside the edge {a:.3}, just beyond it {b:.3}");
+        assert!(a < 0.8, "the wall shades the area's edge: {a}");
+        assert!((a - b).abs() < 0.02, "the shade steps at the edge: {a} inside, {b} beyond");
+    }
+
+    #[test]
+    fn terrain_shade_is_encoded_alike_on_both_sides_of_the_edge() {
+        // An 8 m bank 8 m north of the edge, its shadow over it: the halo's map holds shade_lit's value as the area's does, not
+        // raised (the old halo stored it to the power 1/2.2).
+        let bank = |_: f32, y: f32| 8.0 / (1.0 + (-(y - 28.0) * 2.0).exp());
+        let size = SHADOW_MAP;
+        let (inside, beyond) = (cast(0, 1, size, 0.6, true, None, &bank), cast(0, 2, size, 0.6, true, None, &bank));
+        let (a, b) = (row(&inside, size, size - 1), row(&beyond, size, 0));
+        let half = 0.5 * TILE / size as f32;
+        let (lit_a, lit_b) = (shade::shade_lit(5.0, 20.0 - half, 0.6, true, &bank), shade::shade_lit(5.0, 20.0 + half, 0.6, true, &bank));
+        println!("terrain only: just inside {a:.3}, just beyond {b:.3}, the old halo's {:.3}", lit_b.powf(1.0 / 2.2));
+        assert!(a < 0.95, "the bank shades the edge: {a}");
+        assert!((a - b).abs() < 0.02, "{a} inside, {b} beyond");
+        assert!((a - lit_a).abs() < 1e-4 && (b - lit_b).abs() < 1e-4, "both are shade_lit's as it is: {a} {lit_a}, {b} {lit_b}");
     }
 }

@@ -171,10 +171,10 @@ mod tests {
     fn native_identity_from_production_and_uploaded_import_records() {
         for (record, expected) in [
             (json!({"area":"native_town"}), Some("native_town")),
-            (json!({"area":"","upload":{"file":"example.mod","area":"example_area"}}), Some("example_area")),
+            (json!({"area":"","upload":{"file":"finuxtest.mod","area":"finux_hrafnvik"}}), Some("finux_hrafnvik")),
             (json!({"area":"native_town","upload":{"area":"other"}}), Some("native_town")),
             (json!({"upload":{"area":"native_mine"}}), Some("native_mine")),
-            (json!({"area":"","upload":{"file":"example.mod"}}), None),
+            (json!({"area":"","upload":{"file":"finuxtest.mod"}}), None),
             (json!({"area":"","upload":{"area":""}}), None),
             (json!({"area":null,"upload":{"area":42}}), None),
             (json!({}), None),

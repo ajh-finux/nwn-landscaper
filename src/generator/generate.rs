@@ -98,7 +98,7 @@ fn tile_work(tiles: &[(usize, usize)], painter: Option<&Painter>, strength: f32)
     let mut tris = vec![0usize; nx * ny];
     if let Some(scene) = objects::scene() {
         // (Each object's triangles on the tile of its middle: most stand inside one.)
-        for o in scene.objects.iter().filter(|o| o.baked && !o.halo) {
+        for o in scene.objects.iter().filter(|o| o.baked && !o.placeable && !o.halo) {
             let at = |lo: f32, hi: f32, n: usize| ((lo + hi) / 2.0 / super::TILE).floor().clamp(0.0, (n - 1) as f32) as usize;
             tris[at(o.min[1], o.max[1], ny) * nx + at(o.min[0], o.max[0], nx)] += o.positions.len() / 3;
         }
@@ -222,8 +222,13 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     // Each tile's files are its own, so every tile is made side by side and the hak is put together in tile order after (the result
     // is the same as one after another).
     let tiles: Vec<(usize, usize)> = (0..tiles_y()).flat_map(|ty| (0..tiles_x()).map(move |tx| (tx, ty))).collect();
-    // (The plan first: worked out once, for every tile.)
+    // (The plan first: worked out once, for every tile; and the bridges' stacked tiles.)
     super::area_plan();
+    let layers = super::stack::layers();
+    if let Some(l) = &layers {
+        println!("{}", super::stack::describe(l));
+    }
+    let stacked = |tx: usize, ty: usize| layers.as_ref().and_then(|l| l.tiles.iter().position(|&i| i == ty * tiles_x() + tx));
     // The particle placements, by tile.
     let ambience = super::ambience_plan();
     let pack = crate::ambience::installed().ok();
@@ -239,10 +244,12 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
             );
         }
     }
-    // The edge scenery over the halo (LS_NO_EDGE: none; a cave has none).
-    let underground = heightmap::current().is_some_and(|h| h.underground);
-    let edges = std::env::var_os("LS_NO_EDGE").is_none() && !underground;
+    // The edge scenery over the halo (none when the area's export settings say so, or LS_NO_EDGE; a cave has none).
+    let edges = heightmap::current()
+        .map_or_else(|| crate::export_settings::Settings::of(None, None).edge, |h| h.export_settings().edge && !h.underground);
     let overhang = if edges { super::overhang::Overhang::plan(dump.then_some(out_dir))? } else { None };
+    // The baked textures whose objects are shaded as the ground under them (object_shade.rs).
+    let shaded = super::object_shade::Materials::plan(strength);
     lap("planned");
     // (The browser's engine works on one thread, whatever it is told.)
     let threads = if cfg!(target_family = "wasm") { 1 } else { crate::config::export_threads() };
@@ -273,7 +280,7 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
                 .score_maps(tx, ty, paints, super::painter::maps_size(paints))
                 .iter()
                 .enumerate()
-                .map(|(k, img)| (super::painter::score_map_name(tx, ty, k), super::painter::tga32(img)))
+                .map(|(k, img)| (super::painter::score_map_name(tx, ty, k), super::painter::score_tga(img, paints.len(), k)))
                 .collect(),
             _ => Vec::new(),
         };
@@ -289,14 +296,20 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         let raw = walkmesh(tx, ty);
         // The game's surfaces from here on (the plan knows walkable or not).
         // LS_NO_SURFACES: grass and non-walkable only (experiments).
-        let w = if no_surfaces { raw } else { surfaced(&raw, tx, ty, painter.as_ref()) };
+        let w = if no_surfaces { raw } else { super::stack::wooden(surfaced(&raw, tx, ty, painter.as_ref()), tx, ty) };
         // Fewer faces where it is plain, the same ground and surfaces (LS_FULL_WALKMESH: the plan's, to compare).
         let w = if full_walkmesh { w } else { w.simplified() };
+        // A stacked tile: its deck layer's faces on the deck too, as clients click on it.
+        let w = match (stacked(tx, ty), &layers) {
+            (Some(k), Some(l)) => super::stack::placed(&w, &deck_layer(&l.deck[k].0, tx, ty, painter.as_ref()), tx, ty),
+            _ => w,
+        };
         let faces = w.faces.len();
         phase(0);
         let mut mtrs = Vec::new();
         let particles = pack.zip(ambience.tiles.get(&(tx, ty))).map(|(p, b)| (b.as_slice(), p));
-        let text = tile_model(&name, tx, ty, &w, painter.as_ref(), strength > 0.0, &mut mtrs, particles, overhang.as_ref());
+        let text =
+            tile_model(&name, tx, ty, &w, painter.as_ref(), strength > 0.0, &mut mtrs, particles, overhang.as_ref(), shaded.as_ref());
         phase(1);
         let mini = minimap(tx, ty, painter.as_ref());
         phase(4);
@@ -386,6 +399,23 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     if strength > 0.0 {
         paint::write_png(&out_dir.join("shadows.png"), &shadows)?;
     }
+    // The baked objects' shade: their materials, and the ramp they read it from.
+    if let Some(m) = &shaded {
+        let ramp = super::object_shade::ramp_name();
+        owned.push((ResRef::from_str(&ramp)?, ResType::TGA, super::object_shade::ramp_tga()));
+        owned.push((ResRef::from_str(&ramp)?, ResType::TXI, b"clamp 3\r\n".to_vec()));
+        for (name, mtr) in m.files() {
+            owned.push((ResRef::from_str(&name)?, ResType::MTR, mtr.into_bytes()));
+        }
+    }
+    // Trees as placeables shaded as baked ones: their textures' materials and shader; their shade goes in the area file.
+    let trees = super::object_shade::trees(strength);
+    if let Some((_, mtrs)) = &trees {
+        owned.push((ResRef::from_str(super::object_shade::TREE_FS)?, ResType::SHD, shared::tree_shader()?.into_bytes()));
+        for (name, mtr) in mtrs {
+            owned.push((ResRef::from_str(name)?, ResType::MTR, mtr.clone().into_bytes()));
+        }
+    }
     // The halo's pictures and materials, and the tree cards' atlases (named by their model: the same in every area).
     if let Some(o) = &overhang {
         let mut halo_bytes = [0usize; 2];
@@ -397,9 +427,12 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
             owned.push((ResRef::from_str(&name)?, t, data));
         }
         println!("edge scenery pictures: {} bytes (materials {} bytes)", halo_bytes[0], halo_bytes[1]);
-        let (mtrs, atlases) = o.materials();
+        let (mtrs, txis, atlases) = o.materials();
         for (name, mtr) in mtrs {
             owned.push((ResRef::from_str(&name)?, ResType::MTR, mtr.into_bytes()));
+        }
+        for (name, txi) in txis {
+            owned.push((ResRef::from_str(&name)?, ResType::TXI, txi));
         }
         for (name, dds) in atlases {
             owned.push((ResRef::from_str(&name)?, ResType::DDS, dds));
@@ -417,7 +450,7 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
             get(&c.cards)
         );
     }
-    // The scenery the client draws beyond the edge (LS_NO_EDGE: none): with a halo, empty (the boundary tiles draw it).
+    // The scenery the client draws beyond the edge (none when the area says so): with a halo, empty (the boundary tiles draw it).
     // (A cave has no edge scenery: its border is off, see generate's area.)
     if edges {
         for (name, text, mtrs) in edge::models(painter.as_ref(), overhang.is_some()) {
@@ -480,7 +513,36 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         }
     }
     let nodes = choose_path_nodes();
-    let set = set_file(&nodes);
+    // The stacked tiles' layer tiles: each a walkmesh of one layer, never placed (stack.rs).
+    let mut variants = Vec::new();
+    if let Some(l) = &layers {
+        for (k, &i) in l.tiles.iter().enumerate() {
+            let (tx, ty) = (i % tiles_x(), i / tiles_x());
+            let floor = super::stack::wooden(surfaced(&walkmesh(tx, ty), tx, ty, painter.as_ref()), tx, ty);
+            let floor = if full_walkmesh { floor } else { floor.simplified() };
+            let deck = deck_layer(&l.deck[k].0, tx, ty, painter.as_ref());
+            for (w, node, is_deck) in [(floor, nodes[i], false), (deck, l.deck[k].1, true)] {
+                let name = super::stack::variant_name(tx, ty, is_deck);
+                let text = super::stack::variant_model(&name, &w);
+                let compiled =
+                    mg_mdl::compile::compile(text.as_bytes(), &Default::default()).with_context(|| format!("compiling {name}"))?;
+                if dump {
+                    std::fs::write(out_dir.join(format!("{name}.mdl.txt")), &text)?;
+                }
+                owned.push((ResRef::from_str(&name)?, ResType::MDL, compiled.binary));
+                owned.push((ResRef::from_str(&name)?, ResType::WOK, crlf(&tile_wok(&name, &w))));
+                variants.push((i, name, node));
+            }
+        }
+    }
+    // A stacked tile's placed path node joins both layers' exits, as clients plan clicks on it (stack.rs).
+    let mut placed_nodes = nodes.clone();
+    if let Some(l) = &layers {
+        for (&i, &n) in l.tiles.iter().zip(&l.placed) {
+            placed_nodes[i] = n;
+        }
+    }
+    let set = set_file(&placed_nodes, &variants);
     owned.push((ResRef::from_str(&tileset_name())?, ResType::SET, crlf(&set)));
     let hak_path = workspace::nwn_user_dir().context("no user dir")?.join("hak").join(format!("{}.hak", hak_name()));
     let write_hak = |owned: &[(ResRef, ResType, Vec<u8>)]| -> Result<()> {
@@ -568,6 +630,13 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     }
     let area = add_area_of(&mut m, game, &spec, &tileset, &mut rng)?;
     let are_key = ResKey { resref: area, restype: ResType::ARE };
+    // WalkLayers' configuration, named after the area (stack.rs), in the hak and beside the export.
+    if let Some(l) = &layers {
+        let config = serde_json::to_string(&super::stack::config(l))?;
+        std::fs::write(out_dir.join(format!("{area}.jui")), &config)?;
+        owned.push((area, super::stack::CONFIG_TYPE, config.into_bytes()));
+        write_hak(&owned)?;
+    }
     let mut are = m.gff(&are_key).context("no area")??;
     // The Light brush's colours (none: black, as before).
     let lights = heightmap::current().map_or_default(|h| h.lights.clone());
@@ -662,7 +731,7 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
     };
     m.set_gff(are_key, &are)?;
     // Object-mode placeables, to use and script.
-    let placeables = objects::instances(game)?;
+    let placeables = objects::instances(game, trees.as_ref().map(|t| &t.0))?;
     if !placeables.is_empty() {
         let git_key = ResKey { resref: area, restype: ResType::GIT };
         let mut git = m.gff(&git_key).context("no GIT")??;
@@ -764,6 +833,13 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         }));
     }
     Ok(())
+}
+
+/// Stacked tile (tx, ty)'s deck layer walkmesh `w` as its files carry it: with the game's surfaces, the deck wood, and simplified
+/// (LS_FULL_WALKMESH: not).
+fn deck_layer(w: &super::Walk, tx: usize, ty: usize, painter: Option<&Painter>) -> super::Walk {
+    let w = super::stack::wooden(surfaced(w, tx, ty, painter), tx, ty);
+    if std::env::var_os("LS_FULL_WALKMESH").is_some() { w } else { w.simplified() }
 }
 
 #[cfg(test)]

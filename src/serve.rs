@@ -17,12 +17,19 @@ mod export;
 mod files;
 mod haks;
 mod import;
+// Imported upstream protocol retained for review, not registered in the Finux dispatcher.
+#[allow(dead_code, reason = "upstream invitation routes are deliberately inactive in Finux")]
+mod invites;
+#[allow(dead_code, reason = "upstream session look jobs are deliberately inactive in Finux")]
+mod look;
 mod open_files;
 mod packs;
 mod previews;
 mod query;
 mod scripts;
 mod service;
+#[allow(dead_code, reason = "upstream SSE replay protocol is deliberately inactive in Finux")]
+mod session;
 mod skies;
 mod team;
 mod underlay;
@@ -228,7 +235,6 @@ pub fn serve(bind: &str, port: u16, web: &Path, reload_on_rebuild: bool) -> Resu
     // it started, it runs the new one in its place (same arguments). A stale server once hid a feature for a day.
     let exe = std::env::current_exe().ok().filter(|_| reload_on_rebuild);
     let built = exe.as_ref().and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
-    // On your own machine requests are answered one at a time, in order.
     while let Ok(req) = server.recv() {
         guarded(req, |r| answer(r, web, &gate));
         if let (Some(exe), Some(built)) = (&exe, built)
@@ -359,6 +365,8 @@ fn answer_raw(raw: &[u8], web: &Path) -> Result<Vec<u8>> {
     match answer(&mut req, web, &gate) {
         Reply::Data(a) => a.raw_print(&mut out, v10, &[], false, None)?,
         Reply::Stream(s) => s.raw_print(&mut out, v10, &[], false, None)?,
+        // (One answer per run: the page has no live sessions.)
+        Reply::Events(_) => refuse(501, "live sessions need the engine running on its own").raw_print(&mut out, v10, &[], false, None)?,
     }
     Ok(out)
 }
@@ -366,10 +374,14 @@ fn answer_raw(raw: &[u8], web: &Path) -> Result<Vec<u8>> {
 /// What every route answers with.
 type Answer = Response<std::io::Cursor<Vec<u8>>>;
 
-/// An answer as it is sent: in memory, or streamed (a hak for the service routes, which can be 80 MB).
+/// An answer as it is sent: in memory, streamed (a hak for the service routes, which can be 80 MB), or a live session's events,
+/// sent on a thread of their own for as long as the editor listens (`serve/session.rs`).
 enum Reply {
     Data(Answer),
     Stream(tiny_http::ResponseBox),
+    // Dormant upstream SSE reply; no active route constructs one.
+    #[allow(dead_code, reason = "the dormant upstream SSE protocol has no active dispatcher")]
+    Events(session::EventStream),
 }
 
 impl From<Answer> for Reply {
@@ -383,6 +395,7 @@ impl Reply {
         match self {
             Reply::Data(a) => a.status_code().0,
             Reply::Stream(s) => s.status_code().0,
+            Reply::Events(_) => 200,
         }
     }
 
@@ -390,6 +403,7 @@ impl Reply {
         match self {
             Reply::Data(a) => Reply::Data(headers.into_iter().fold(a, Response::with_header)),
             Reply::Stream(s) => Reply::Stream(headers.into_iter().fold(s, Response::with_header)),
+            Reply::Events(e) => Reply::Events(e.with_headers(headers)),
         }
     }
 }
@@ -424,6 +438,10 @@ fn guarded<R: Into<Reply>>(mut req: tiny_http::Request, make: impl FnOnce(&mut t
     let _ = match response {
         Reply::Data(a) => req.respond(a),
         Reply::Stream(s) => req.respond(s),
+        Reply::Events(e) => {
+            e.spawn(req);
+            Ok(())
+        }
     };
 }
 
@@ -594,6 +612,8 @@ struct Ask<'a> {
 
 /// The API's areas, asked in turn: each answers the requests that are its own and returns `None` for the rest. No two
 /// match the same request; anything left is a file of the editor (GET) or refused with 405.
+// Finux's validated host queue is the sole live-editing authority.
+// Do not register upstream session::route or invites::route here.
 const ROUTES: [fn(&mut Ask<'_>) -> Option<Answer>; 15] = [
     team::route,
     canvas::route,
@@ -616,7 +636,7 @@ const ROUTES: [fn(&mut Ask<'_>) -> Option<Answer>; 15] = [
 /// ([`security_headers`]).
 fn answer(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Reply {
     // (The service routes go before the gate: it guards against browsers, which can't send the service key.)
-    let made = service::route(req).unwrap_or_else(|| answer_request(req, web, gate).into());
+    let made = service::route(req).unwrap_or_else(|| answer_request(req, web, gate));
     made.with_headers(security_headers(&page_policy(web)))
 }
 
@@ -688,16 +708,22 @@ fn meta_policy(html: &str) -> Option<String> {
     }
     None
 }
-/// What the editor may send while an admin views another builder's workspace (the `ls_as` cookie): reads, going back to their
-/// own workspace (`/api/view-as`), and checking paths (`/api/check` and `/api/canvas-check`, which install nothing). The
-/// editor's `api()` sends nothing else then; anything else is refused with 403.
+/// An admin's read-only workspace view permits reads, returning to their own
+/// workspace and non-installing checks. The dormant invite protocol grants no exception.
 fn read_only_allows(method: &Method, path: &str) -> bool {
     matches!(method, Method::Get | Method::Head)
         || (*method == Method::Post && matches!(path, "/api/view-as" | "/api/check" | "/api/canvas-check"))
 }
 
+/// Refuse the imported alternative protocol explicitly rather than falling through
+/// to static files or switching workspace identity. Keep /api/canvas (including
+/// its persistent-canvas sibling routes) and /api/service independent.
+fn deferred_shared_route(path: &str) -> bool {
+    matches!(path, "/api/session" | "/api/invites") || path.starts_with("/api/session/") || path.starts_with("/api/invites/")
+}
+
 /// [`answer`] without the security headers.
-fn answer_request(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Answer {
+fn answer_request(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Reply {
     let url = req.url().to_string();
     if crate::config::setting_os("LANDSCAPER_LOG").is_some() {
         let ua = req.headers().iter().find(|h| h.field.equiv("User-Agent")).map_or_default(|h| h.value.to_string());
@@ -707,7 +733,7 @@ fn answer_request(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Answ
     // The container's own health check (from inside it only): no sign-in, no log.
     // `X-Landscaper` tells a second double-click that this is the Landscaper and not another program on the port.
     if path == "/healthz" && req.remote_addr().is_some_and(|a| a.ip().is_loopback()) {
-        return Response::from_string("ok").with_header(response_header("X-Landscaper", env!("CARGO_PKG_VERSION")));
+        return Response::from_string("ok").with_header(response_header("X-Landscaper", env!("CARGO_PKG_VERSION"))).into();
     }
     let headers: Vec<(String, String)> =
         req.headers().iter().map(|h| (h.field.as_str().as_str().to_ascii_lowercase(), h.value.to_string())).collect();
@@ -723,7 +749,7 @@ fn answer_request(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Answ
     if let Some(why) = gate.refuse(req.method(), path, &header) {
         crate::audit::log_refused(None, 403, why);
         // JSON like every other refusal, so the editor shows the reason (an editor too old for this engine is refused here).
-        return refuse(403, why);
+        return refuse(403, why).into();
     }
     // Who is asking (the sign-in proxy's headers, in team mode), and whose workspace this request works in: their own, or for an admin
     // reading, the one they chose to look at.
@@ -748,16 +774,26 @@ fn answer_request(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Answ
             {
                 let why = format!("{u}'s workspace is read-only here: nothing was changed");
                 crate::audit::log_refused(Some(&me.user), 403, &why);
-                return refuse(403, &why);
+                return refuse(403, &why).into();
             }
             let viewing = looking.filter(|_| *req.method() == Method::Get);
             (me, viewing)
         }
         Err((code, why)) => {
             crate::audit::log_refused(user_hint.as_deref(), code, why);
-            return json_response(code, &serde_json::json!({ "error": why }));
+            return json_response(code, &serde_json::json!({ "error": why })).into();
         }
     };
+    // Authentication and the existing read-only guard have already run.
+    // No upstream session, SSE, look, or invite request reaches a handler.
+    if deferred_shared_route(path) {
+        return refuse(404, "upstream shared editing protocol is inactive in Finux").into();
+    }
+    // Never let an old upstream invite client silently write to its own workspace
+    // when it believes it is acting in someone else's.
+    if path.starts_with("/api/") && Query::new(query).raw("in").is_some() {
+        return refuse(403, "upstream invitation workspace delegation is inactive in Finux").into();
+    }
     crate::workspace::set_user(if crate::workspace::team() { Some(viewing.clone().unwrap_or_else(|| me.user.clone())) } else { None });
     // Who is acting (an admin reading someone's workspace still acts as themselves: assignments are theirs, not the workspace's).
     crate::workspace::set_acting(&me.user, me.admin);
@@ -765,10 +801,10 @@ fn answer_request(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Answ
     let mut ask = Ask { req, method, path, query: Query::new(query), me, viewing };
     for route in ROUTES {
         if let Some(answer) = route(&mut ask) {
-            return answer;
+            return answer.into();
         }
     }
-    files::route(&mut ask, web)
+    files::route(&mut ask, web).into()
 }
 
 #[cfg(test)]

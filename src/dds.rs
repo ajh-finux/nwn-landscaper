@@ -20,8 +20,8 @@ pub fn half(img: &Rgba) -> Rgba {
                 }
             }
             let i = ((y * w + x) * 4) as usize;
-            for k in 0..4 {
-                out.data[i + k] = ((sum[k] + 2) / 4) as u8;
+            for (k, value) in sum.iter().copied().enumerate() {
+                out.data[i + k] = ((value + 2) / 4) as u8;
             }
         }
     }
@@ -322,8 +322,8 @@ mod tests {
                 let base = if stone { [150.0, 140.0, 130.0] } else { [70.0 + 60.0 * t, 90.0 + 40.0 * t, 40.0 + 20.0 * t] };
                 let grain = (rnd() - 0.5) * 30.0;
                 let i = ((y * w + x) * 4) as usize;
-                for k in 0..3 {
-                    img.data[i + k] = (base[k] + grain).clamp(0.0, 255.0) as u8;
+                for (k, value) in base.iter().copied().enumerate() {
+                    img.data[i + k] = (value + grain).clamp(0.0, 255.0) as u8;
                 }
                 img.data[i + 3] = 255;
             }

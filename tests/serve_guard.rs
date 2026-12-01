@@ -306,6 +306,14 @@ fn routes() -> Vec<(&'static str, &'static str, Vec<u8>)> {
         p("POST", "/api/assignments/revoke?user={}&area={}"),
         p("POST", "/api/view-as?user={}"),
         p("GET", "/api/area?name={}"),
+        ("POST", "/api/session/join?area={}", br#"{"name":"x"}"#.to_vec()),
+        (
+            "PUT",
+            "/api/session/snapshot?area={}&pid=p0123456789abcdef&seq=1&fingerprint=f",
+            br#"{"name":"x","tiles":3,"heights":""}"#.to_vec(),
+        ),
+        p("GET", "/api/session/snapshot?area={}"),
+        p("GET", "/api/session?area={}"),
         ("POST", "/api/canvas-new?name={}", br#"{"name":"x","tiles":3}"#.to_vec()),
         ("POST", "/api/canvas-new?name=okcanv", br#"{"name":"okcanv","tiles":3,"palette":["@import:@NAME@"]}"#.to_vec()),
         p("GET", "/api/canvas?name={}"),
@@ -1608,6 +1616,61 @@ fn module_catalog_is_scoped_read_only_and_revision_checked() {
 }
 
 #[test]
+fn alternate_shared_routes_are_inactive_and_cannot_delegate_workspace_writes() {
+    let env = [
+        ("LANDSCAPER_AUTH", "headers"),
+        ("LANDSCAPER_ALLOWED_GROUPS", "*"),
+        ("LANDSCAPER_ADMIN_USERS", "alice"),
+        ("LANDSCAPER_ADMIN_GROUPS", "none"),
+        ("LANDSCAPER_PUBLIC_HOST", "landscaper.test"),
+        ("LANDSCAPER_INSECURE", "1"),
+    ];
+    let s = Server::start("inactive-shared-protocol", &env, true);
+    let alice = s.data().join("workspaces/alice/areas");
+    let bob = s.data().join("workspaces/bob/areas");
+    std::fs::create_dir_all(&alice).unwrap();
+    std::fs::create_dir_all(&bob).unwrap();
+    let original = area_json("keep", 1, Some("original"));
+    std::fs::write(alice.join("keep.json"), &original).unwrap();
+    let headers = [("Host", "landscaper.test"), ("X-Landscaper", "1"), ("X-Forwarded-User", "bob")];
+    let unauthenticated = [("Host", "landscaper.test"), ("X-Landscaper", "1")];
+    for (method, target) in [
+        ("GET", "/api/session?area=keep"),
+        ("POST", "/api/session/join?area=keep"),
+        ("POST", "/api/session/command?area=keep&pid=p1"),
+        ("POST", "/api/session/report?area=keep&pid=p1"),
+        ("GET", "/api/session/events?area=keep&pid=p1"),
+        ("PUT", "/api/session/snapshot?area=keep&pid=p1&seq=1"),
+        ("GET", "/api/session/look?area=keep&job=1"),
+        ("POST", "/api/session/look?area=keep&pid=p1"),
+        ("POST", "/api/session/chat?area=keep&pid=p1"),
+        ("GET", "/api/invites/shared"),
+        ("POST", "/api/invites?area=keep&user=bob"),
+        ("POST", "/api/invites/revoke?area=keep&user=bob"),
+    ] {
+        let (status, body) = s.raw(method, target, &headers, b"{}");
+        assert_eq!(status, 404, "{method} {target}: {body}");
+        assert!(body.contains("upstream shared editing protocol is inactive"), "{body}");
+        let (status, body) = s.raw(method, target, &unauthenticated, b"{}");
+        assert!(status == 401 || status == 403, "{method} {target}: {status} {body}");
+    }
+    for (method, target) in
+        [("GET", "/api/area?name=keep&in=alice"), ("PUT", "/api/save?name=keep&new=1&in=alice"), ("DELETE", "/api/area?name=keep&in=alice")]
+    {
+        let (status, body) = s.raw(method, target, &headers, &area_json("keep", 1, Some("forged")));
+        assert_eq!(status, 403, "{method} {target}: {body}");
+        assert!(body.contains("invitation workspace delegation is inactive"), "{body}");
+    }
+    assert_eq!(std::fs::read(alice.join("keep.json")).unwrap(), original);
+    assert!(!bob.join("keep.json").exists(), "no accidental own-workspace write");
+    assert!(!s.data().join("invites.json").exists());
+    assert!(!alice.join("keep.session.jsonl").exists());
+    assert!(!bob.join("keep.session.jsonl").exists());
+    // No weakening of the existing personal/local-only live-canvas boundary.
+    assert_eq!(s.raw("POST", "/api/canvas/start", &headers, b"{}").0, 403);
+}
+
+#[test]
 fn shared_canvas_orders_deduplicates_guards_saves_and_reconnects() {
     use serde_json::{Value, json};
     let server = Server::start("shared-canvas", &[], false);
@@ -1627,6 +1690,18 @@ fn shared_canvas_orders_deduplicates_guards_saves_and_reconnects() {
     assert_eq!(code, 200, "{start}");
     let id = start["session"].as_str().unwrap();
     let host = start["token"].as_str().unwrap();
+    // Even a valid Finux host credential cannot activate the alternative protocol.
+    for (method, target) in [
+        ("POST", "/api/session/join?area=shared"),
+        ("POST", "/api/session/command?area=shared&pid=p1"),
+        ("GET", "/api/session/events?area=shared&pid=p1"),
+        ("PUT", "/api/session/snapshot?area=shared&pid=p1&seq=1"),
+        ("POST", "/api/invites?area=shared&user=guest"),
+    ] {
+        let (status, body) = server.editor(method, target, &[("X-Canvas-Token", host)], b"{}");
+        assert_eq!(status, 404, "{method} {target}: {body}");
+        assert!(body.contains("upstream shared editing protocol is inactive"), "{body}");
+    }
     // The live session must not swallow a persistent canvas request, nor allow its token to select another API.
     let canvas_header = json!({"name":"world","tiles":3,"ground":2.0,"pieces":[]});
     let (status, body) = server.editor("POST", "/api/canvas-new?name=world", &[], canvas_header.to_string().as_bytes());

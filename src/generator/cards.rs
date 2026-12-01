@@ -188,8 +188,8 @@ fn shrink(img: &Rgba, by: u32) -> Rgba {
             }
             let k = ((y * w + x) * 4) as usize;
             if n > 0 {
-                for c in 0..3 {
-                    out.data[k + c] = sum[c].checked_div(n).unwrap_or(0) as u8;
+                for (c, value) in sum.iter().copied().enumerate() {
+                    out.data[k + c] = value.checked_div(n).unwrap_or(0) as u8;
                 }
                 out.data[k + 3] = if 2 * n >= by * by { 255 } else { 0 };
             }
@@ -216,15 +216,15 @@ fn bleed(img: &mut Rgba) {
                     let (a, b) = (x + dx, y + dy);
                     if (0..w).contains(&a) && (0..h).contains(&b) && known[(b * w + a) as usize] {
                         let j = ((b * w + a) * 4) as usize;
-                        for c in 0..3 {
-                            sum[c] += u32::from(img.data[j + c]);
+                        for (c, value) in sum.iter_mut().enumerate() {
+                            *value += u32::from(img.data[j + c]);
                         }
                         n += 1;
                     }
                 }
                 if n > 0 {
-                    for c in 0..3 {
-                        img.data[k * 4 + c] = sum[c].checked_div(n).unwrap_or(0) as u8;
+                    for (c, value) in sum.iter().copied().enumerate() {
+                        img.data[k * 4 + c] = value.checked_div(n).unwrap_or(0) as u8;
                     }
                     next[k] = true;
                     grew = true;

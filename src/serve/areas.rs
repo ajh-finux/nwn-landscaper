@@ -293,7 +293,7 @@ impl std::error::Error for InUse {}
 /// bytes changes nothing anyone could lose.
 /// The area saved at `path` (`name`'s), or None when there is none. An error when it is there but can't be read: taken as
 /// none, the save would replace it with no copy kept, past the check that the editor holds its latest version.
-fn saved_copy(path: &std::path::Path, name: &str) -> Result<Option<Vec<u8>>> {
+pub(super) fn saved_copy(path: &std::path::Path, name: &str) -> Result<Option<Vec<u8>>> {
     match crate::atomic::read(path) {
         Ok(d) => Ok(Some(d)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -329,6 +329,7 @@ pub(super) fn copy_area(source: &str, name: &str, exported: bool) -> Result<serd
         let (bytes, _) = load_area(source)?;
         serde_json::from_slice(&bytes)?
     };
+    crate::editor_area::validate_authoring_layers(value.get("authoringLayers"))?;
     let palette: Vec<String> =
         value["palette"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_string).collect();
     guard_assignment(source, &imports_in(&palette, &value))?;
@@ -358,7 +359,11 @@ pub(super) fn copy_area(source: &str, name: &str, exported: bool) -> Result<serd
     }
     let staging = exports_dir().join(format!(".copy-{name}-{}", std::process::id()));
     anyhow::ensure!(!staging.exists(), "copy staging already exists; retain it for recovery");
+    // Copy only self-sourced images. Other explicit area references keep their
+    // source names and are still subject to that area's GET access checks.
+    let mut written_images = Vec::new();
     let result = (|| -> Result<()> {
+        copy_layer_images(&mut value, source, name, &mut written_images)?;
         if from.exists() {
             copy_context(&from, &staging, &from, &to, &old_prefix, &new_prefix)?;
             std::fs::rename(&staging, &to)?;
@@ -371,6 +376,10 @@ pub(super) fn copy_area(source: &str, name: &str, exported: bool) -> Result<serd
     })();
     if result.is_err() {
         // These destinations were created exclusively by this failed operation.
+        for image in written_images {
+            let _ = std::fs::remove_file(image);
+        }
+        crate::quota::forget();
         if staging.exists() {
             let _ = std::fs::remove_dir_all(&staging);
         }
@@ -382,6 +391,40 @@ pub(super) fn copy_area(source: &str, name: &str, exported: bool) -> Result<serd
     crate::quota::forget();
     Ok(serde_json::json!({"copied":name,"source":source,"import_context":from.exists()}))
 }
+/// Copy each distinct self-reference once. No transforms, layer IDs, entity IDs
+/// or explicit areaId are rewritten. The copy's underlay source alone changes.
+fn copy_layer_images(value: &mut serde_json::Value, source: &str, name: &str, written: &mut Vec<PathBuf>) -> Result<()> {
+    let Some(images) = value.get_mut("authoringLayers").and_then(|v| v.get_mut("images")).and_then(|v| v.as_array_mut()) else {
+        return Ok(());
+    };
+    let dir = areas_dir();
+    let mut copied = std::collections::HashSet::new();
+    for image in images {
+        let src = &mut image["source"];
+        if src["name"] != source {
+            continue;
+        }
+        let layer = src["layer"].as_str();
+        let from = super::underlay::asset_path(&dir, source, layer)?;
+        let to = super::underlay::asset_path(&dir, name, layer)?;
+        if copied.insert(to.clone()) {
+            anyhow::ensure!(!to.exists(), "destination underlay already exists");
+            let bytes = crate::atomic::read(&from).context("copy source underlay missing")?;
+            anyhow::ensure!(
+                bytes.len() <= super::body_max::UNDERLAY && super::underlay::kind(&bytes).is_some(),
+                "copy source underlay is invalid or oversized"
+            );
+            crate::quota::room(name, bytes.len() as u64)?;
+            std::fs::create_dir_all(to.parent().context("underlay parent")?)?;
+            crate::atomic::write(&to, &bytes)?;
+            written.push(to);
+            crate::quota::wrote(bytes.len() as u64);
+        }
+        src["name"] = name.into();
+    }
+    Ok(())
+}
+
 fn relabel(value: &mut serde_json::Value, from: &str, to: &str) {
     if let Some(s) = value.as_str()
         && (s == from || s.strip_prefix(from).is_some_and(|tail| tail.starts_with(':')))
@@ -477,10 +520,11 @@ pub(super) fn area_lock(path: &std::path::Path) -> std::sync::Arc<std::sync::Mut
 ///   area (`new`, or another `created`) that replaces one removes that one's underlay (`underlay.rs`).
 ///
 /// Returns when it was saved (Unix seconds) and its new [`version`].
-fn save_area(name: &str, body: &[u8], new: bool, replace: bool, base: Option<&str>) -> Result<(u64, String)> {
+pub(super) fn save_area(name: &str, body: &[u8], new: bool, replace: bool, base: Option<&str>) -> Result<(u64, String)> {
     anyhow::ensure!(area_name_ok(name), "bad area name {name:?}");
     guard_new_name(name)?;
     let v: serde_json::Value = serde_json::from_slice(body).context("the area isn't JSON")?;
+    crate::editor_area::validate_authoring_layers(v.get("authoringLayers"))?;
     anyhow::ensure!(
         v["name"].as_str() == Some(name) && v["tiles"].as_u64().is_some() && v["heights"].is_string(),
         "that isn't area {name}"
@@ -515,6 +559,11 @@ fn save_area(name: &str, body: &[u8], new: bool, replace: bool, base: Option<&st
     // that one.
     if replace && (new || other()) {
         let _ = std::fs::remove_file(dir.join(format!("{name}.underlay")));
+        let layered = super::underlay::layered_dir(&dir, name);
+        if layered.exists() {
+            std::fs::remove_dir_all(layered)?;
+        }
+        crate::quota::forget();
     }
     if let Some(old) = &old {
         if replacing > 0 {
@@ -583,6 +632,7 @@ fn delete_area(name: &str, base: Option<&str>) -> Result<String> {
     for (from, dir) in [
         (path.clone(), "areas"),
         (areas.join(format!("{name}.underlay")), "areas"),
+        (super::underlay::layered_dir(&areas, name), "areas"),
         (import, "exports"),
         (exports.join(format!("{name}.import.view.png")), "exports"),
     ] {
@@ -765,11 +815,12 @@ fn list_areas() -> serde_json::Value {
 
 /// An area as the editor keeps one (Area.toJSON), as JSON: its saved working copy as it was saved, else its last export (header,
 /// heights and paint in base64). With the working copy's [`version`] ([`NO_COPY`] for an export).
-fn load_area(name: &str) -> Result<(Vec<u8>, String)> {
+pub(super) fn load_area(name: &str) -> Result<(Vec<u8>, String)> {
     anyhow::ensure!(area_name_ok(name), "bad area name");
     // The editor's working copy (sent as it is, once it is known to be JSON), else the last export.
     if let Ok(saved) = crate::atomic::read(&areas_dir().join(format!("{name}.json"))) {
-        serde_json::from_slice::<serde::de::IgnoredAny>(&saved)?;
+        let value: serde_json::Value = serde_json::from_slice(&saved)?;
+        crate::editor_area::validate_authoring_layers(value.get("authoringLayers"))?;
         let version = version(Some(&saved));
         return Ok((saved, version));
     }
@@ -784,6 +835,7 @@ fn load_export_at(dir: &std::path::Path, name: &str, require_export: bool) -> Re
     let mut h: serde_json::Value =
         serde_json::from_str(&crate::atomic::read_to_string(&dir.join(format!("{name}.json"))).context("no such exported area")?)?;
     anyhow::ensure!(!require_export || h["imported"].as_bool() != Some(true), "source is not an editor export");
+    crate::editor_area::validate_authoring_layers(h.get("authoringLayers"))?;
     let b64 = base64::engine::general_purpose::STANDARD;
     h["heights"] = b64.encode(crate::atomic::read(&dir.join(format!("{name}.f32")))?).into();
     if let Ok(m) = crate::atomic::read(&dir.join(format!("{name}.materials"))) {
@@ -933,7 +985,20 @@ mod copy_tests {
             {"id":"yard-a","version":"yard-v2","fill":true,"texture":"cobble","radius":1,"strength":1,
              "anchors":[{"x":1,"y":2,"incoming":{"x":0,"y":0}},{"x":3,"y":2},{"x":3,"y":4}],"runs":[[1,3,0],[5,1,-1]]}
         ]);
-        let header = serde_json::json!({"name":"house","tiles":3,"groups":groups,"objects":[{"id":7,"model":"building"}],"things":[{"id":8}],"editorThings":things,"paintCurves":roads,"nextObjectId":20,"nextThingId":30,"originals":{"removed":["WaypointList:0:old"],"moved":{},"edited":{}},"blend":"house.blend","palette":["grassMedium","floorCobble"],"ambience":[{"kind":"mist","x":1,"y":2,"z":3}]});
+        let mut header = serde_json::json!({"name":"house","tiles":3,"groups":groups,"objects":[{"id":7,"model":"building"}],"things":[{"id":8}],"editorThings":things,"paintCurves":roads,"nextObjectId":20,"nextThingId":30,"originals":{"removed":["WaypointList:0:old"],"moved":{},"edited":{}},"blend":"house.blend","palette":["grassMedium","floorCobble"],"ambience":[{"kind":"mist","x":1,"y":2,"z":3}]});
+        let definitions: Vec<_> = [("base", "terrain"), ("roads", "vector"), ("water", "vector"), ("objects", "objects")]
+            .iter()
+            .enumerate()
+            .map(|(order, (id, kind))| {
+                serde_json::json!({"id":id,"kind":kind,"name":id,"order":order,
+                "visible":true,"locked":false,"enabled":true,"opacity":1,"properties":{}})
+            })
+            .collect();
+        header["authoringLayers"] = serde_json::json!({"version":1,"layers":definitions,
+            "assignments":[{"collection":"things","id":8,"layerId":"objects"}],
+            "images":[{"id":"scan","layerId":"base","source":{"kind":"underlay","name":"house","layer":"scan"},
+                "x":2,"y":3,"w":4,"h":5,"angle":0.5}],
+            "extensions":{"test":true}});
         std::fs::write(dir.join("house.json"), serde_json::to_vec(&header).unwrap()).unwrap();
         std::fs::write(dir.join("house.f32"), [0_u8; 16]).unwrap();
         std::fs::write(dir.join("house.materials"), [0_u8; 4]).unwrap();
@@ -942,6 +1007,7 @@ mod copy_tests {
         assert_eq!(restored["groups"], groups);
         assert_eq!(restored["things"], things);
         assert_eq!(restored["paintCurves"], roads);
+        assert_eq!(restored["authoringLayers"], header["authoringLayers"]);
         assert_eq!(restored["nextObjectId"], 20);
         assert_eq!(restored["nextThingId"], 30);
         assert_eq!(restored["originals"], header["originals"]);
@@ -954,10 +1020,13 @@ mod copy_tests {
         assert!(restored["heights"].is_string());
         let mut old = header;
         old.as_object_mut().unwrap().remove("groups");
+        old.as_object_mut().unwrap().remove("authoringLayers");
         old["imported"] = true.into();
         std::fs::write(dir.join("house.json"), serde_json::to_vec(&old).unwrap()).unwrap();
         assert!(load_export_at(&dir, "house", true).is_err());
-        assert!(load_export_at(&dir, "house", false).unwrap().get("groups").is_none());
+        let reopened = load_export_at(&dir, "house", false).unwrap();
+        assert!(reopened.get("groups").is_none());
+        assert!(reopened.get("authoringLayers").is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]

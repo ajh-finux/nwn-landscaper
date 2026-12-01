@@ -486,6 +486,7 @@ mod tests {
             blend: vec![],
             palette: vec![],
             atmosphere: None,
+            export: None,
             things: vec![],
             settings: None,
             originals: None,
@@ -504,6 +505,8 @@ mod tests {
             halo: None,
             tag_prefix: "lsupdt".into(),
             normals: Default::default(),
+            walk_deep: Default::default(),
+            bridges: Vec::new(),
         }
     }
 
@@ -745,6 +748,7 @@ mod entrance_door_tests {
             blend: vec![],
             palette: vec![],
             atmosphere: None,
+            export: None,
             things: vec![],
             settings: None,
             originals: None,
@@ -763,6 +767,8 @@ mod entrance_door_tests {
             halo: None,
             tag_prefix: "lsdoor".into(),
             normals: Default::default(),
+            walk_deep: Default::default(),
+            bridges: Vec::new(),
         };
         let u = update_installed(&installed, &fresh, "lsdoor", "lsdoor", None, &ground, &Changes::default()).unwrap();
         assert_eq!(u.doors_removed, ["lsdoor_ent2"]);

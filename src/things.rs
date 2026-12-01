@@ -753,7 +753,12 @@ pub fn place(game: &GameData, t: &Thing, ground: &dyn Fn(f32, f32) -> f32) -> Re
 /// Every thing of the loaded terrain as GIT entries: (list name, instance).
 pub fn instances(game: &GameData) -> Result<Vec<(&'static str, Struct)>> {
     let Some(hm) = crate::heightmap::current() else { return Ok(Vec::new()) };
-    let ground = |x: f32, y: f32| hm.floor_at(x, y);
+    // (On a walkable top, where the walkmesh is.)
+    let scene = crate::objects::scene();
+    let ground = |x: f32, y: f32| {
+        let floor = hm.floor_at(x, y);
+        scene.as_ref().and_then(|s| s.top_at(x, y)).map_or(floor, |(z, _)| z.max(floor))
+    };
     hm.things
         .iter()
         .map(|t| {

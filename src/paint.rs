@@ -463,8 +463,8 @@ pub fn picture(width: u32, height: u32, colour: impl Fn(u32, u32) -> [f32; 3]) -
         for x in 0..width {
             let c = colour(x, y);
             let i = ((y * width + x) * 4) as usize;
-            for k in 0..3 {
-                img.data[i + k] = (c[k].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            for (k, value) in c.iter().copied().enumerate() {
+                img.data[i + k] = (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
             }
             img.data[i + 3] = 255;
         }
