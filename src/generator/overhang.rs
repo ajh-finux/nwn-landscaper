@@ -26,7 +26,7 @@ use mg_core::ResType;
 
 use super::cards::{self, Atlas, CARD_FROM};
 use super::{Grid, Painter, TILE, WATER_METRES, height, mdl, num, shadow_strength, tiles_x, tiles_y, tileset_name};
-use crate::{heightmap, objects, paint, shade};
+use crate::{heightmap, objects, paint};
 
 /// A coarse cell's side (m).
 const COARSE: f32 = 2.5;
@@ -48,6 +48,29 @@ fn halo_bake(i: i64, j: i64, nx: i64, ny: i64, cuts: [bool; 4]) -> u32 {
     let by_cut = (i < 0 && cuts[0]) || (i >= nx && cuts[1]) || (j < 0 && cuts[2]) || (j >= ny && cuts[3]);
     let full = super::painter::bake_size();
     if by_cut { full } else { RING_BAKE.min(full) }
+}
+
+/// Pixels a side of a halo tile's shadow map (31 cm each): the shade changes slowly that far out.
+const HALO_SHADOW: u32 = 32;
+
+/// Pixels a side of halo tile (i, j)'s shadow map round an `nx` by `ny` area: the ring touching it as an area tile's beside it,
+/// so a shadow crossing the edge keeps its sharpness; [`HALO_SHADOW`] beyond.
+fn halo_shadow_size(i: i64, j: i64, nx: i64, ny: i64) -> u32 {
+    let ring = |v: i64, n: i64| if v < 0 { -v } else { v - n + 1 };
+    if ring(i, nx).max(ring(j, ny)) > 1 {
+        return HALO_SHADOW;
+    }
+    if super::painter::objects_shade(i, j) { super::painter::SHADOW_MAP_FINE } else { super::painter::SHADOW_MAP }
+}
+
+/// Shadow map `m` at (u, v) over its square (0 to 1, rows from the south), bilinear between texel centres.
+fn sample(m: &mg_image::Rgba, u: f32, v: f32) -> f32 {
+    let n = m.width as usize;
+    let at = |a: usize, b: usize| f32::from(m.data[(b * n + a) * 4]) / 255.0;
+    let (fx, fy) = ((u * n as f32 - 0.5).clamp(0.0, (n - 1) as f32), (v * n as f32 - 0.5).clamp(0.0, (n - 1) as f32));
+    let (a, b) = ((fx.floor() as usize).min(n - 2), (fy.floor() as usize).min(n - 2));
+    let (tx, ty) = (fx - a as f32, fy - b as f32);
+    (at(a, b) * (1.0 - tx) + at(a + 1, b) * tx) * (1.0 - ty) + (at(a, b + 1) * (1.0 - tx) + at(a + 1, b + 1) * tx) * ty
 }
 
 /// A coarse cell whose ground the 2.5 m grid misses by more than this (m) is drawn at the samples' spacing.
@@ -248,28 +271,14 @@ impl Overhang {
             .filter(|&(i, j)| !((0..nx).contains(&i) && (0..ny).contains(&j)))
             .collect();
         let strength = shadow_strength();
-        let sun = !self.hm.underground;
         let hm = self.hm.clone();
         super::in_parallel(&tiles, |(i, j)| {
             let (ox, oy) = (i as f32 * TILE, j as f32 * TILE);
-            // The shade on a coarser grid (it changes slowly), raised to the colour space the shader lights textures in.
-            const SHADE: usize = 33;
-            let ground = |x: f32, y: f32| hm.at(x, y);
-            let shade: Vec<f32> = (0..SHADE * SHADE)
-                .map(|n| {
-                    let (x, y) = (ox + (n % SHADE) as f32 * TILE / (SHADE - 1) as f32, oy + (n / SHADE) as f32 * TILE / (SHADE - 1) as f32);
-                    if strength > 0.0 { shade::shade_lit(x, y, strength, sun, &ground).powf(1.0 / 2.2) } else { 1.0 }
-                })
-                .collect();
-            let shade_at = |u: f32, v: f32| {
-                let (fx, fy) = (u * (SHADE - 1) as f32, v * (SHADE - 1) as f32);
-                let (a, b) = ((fx.floor() as usize).min(SHADE - 2), (fy.floor() as usize).min(SHADE - 2));
-                let (tx, ty) = (fx - a as f32, fy - b as f32);
-                let s = |a: usize, b: usize| shade[b * SHADE + a];
-                (s(a, b) * (1.0 - tx) + s(a + 1, b) * tx) * (1.0 - ty) + (s(a, b + 1) * (1.0 - tx) + s(a + 1, b + 1) * tx) * ty
-            };
+            // The area's own shadow map over the square, objects' shadows and all, so the shade runs on across the edge.
+            let shade = (strength > 0.0).then(|| super::painter::square_shadow_map(i, j, halo_shadow_size(i, j, nx, ny), strength));
+            let shade_at = |u: f32, v: f32| shade.as_ref().map_or(1.0, |m| sample(m, u, v));
             let name = halo_name(i, j, k);
-            // Blended ground: score maps and the shade as a shadow map (texture7, as the shader raises it), drawn by `ls_blf_fs`.
+            // Blended ground: score maps and the shade as a shadow map (texture7), drawn by `ls_blf_fs`.
             if let Some((p, paints)) = painter.and_then(|p| p.blend_square(i, j).map(|m| (p, m))) {
                 let size = super::painter::maps_size(&paints);
                 let mut out = Vec::new();
@@ -279,9 +288,9 @@ impl Overhang {
                     out.push((map.clone(), ResType::TGA, super::painter::score_tga(img, paints.len(), n)));
                     maps.push(map);
                 }
-                const SHADE_MAP: u32 = 32;
-                let shade_map = paint::picture(SHADE_MAP, SHADE_MAP, |px, py| {
-                    let (u, v) = ((px as f32 + 0.5) / SHADE_MAP as f32, (py as f32 + 0.5) / SHADE_MAP as f32);
+                let n = shade.as_ref().map_or(HALO_SHADOW, |m| m.width);
+                let shade_map = paint::picture(n, n, |px, py| {
+                    let (u, v) = ((px as f32 + 0.5) / n as f32, (py as f32 + 0.5) / n as f32);
                     let dark = 1.0 - (hm.chasm_depth(ox + u * TILE, oy + v * TILE) / heightmap::CHASM_DEPTH * 2.0).clamp(0.0, 1.0);
                     [shade_at(u, v) * dark; 3]
                 });
@@ -300,7 +309,8 @@ impl Overhang {
                     let p = c.pixel(px, py);
                     [f32::from(p[0]) / 255.0, f32::from(p[1]) / 255.0, f32::from(p[2]) / 255.0]
                 });
-                // (A chasm in the halo darkens towards its floor, as its walls do in the area.)
+                // (A chasm in the halo darkens towards its floor, as its walls do in the area.) The shade multiplies the picture
+                // as the shader multiplies the light by a shadow map, both in the texture's colour space.
                 let dark = 1.0 - (hm.chasm_depth(ox + u * TILE, oy + v * TILE) / heightmap::CHASM_DEPTH * 2.0).clamp(0.0, 1.0);
                 let s = shade_at(u, v) * dark;
                 c.map(|c| c * s)
@@ -767,6 +777,17 @@ mod tests {
         let (_, faces, _) = west_tile();
         // 16 coarse cells: 13 plain (2 each, some fanned beside the fine cells and the outline) and 2 fine (16 cells each).
         assert!(faces.len() > 16 * 2 + 2 * 16 * 2 - 26 && faces.len() < 200, "{}", faces.len());
+    }
+
+    #[test]
+    fn the_halo_s_picture_reads_its_shadow_map_as_it_is() {
+        // (The texture7 a blended halo tile takes and the shade a baked one multiplies in: one value, no colour-space step.)
+        let m = paint::picture(4, 4, |px, py| [0.2 * px as f32 + 0.05 * py as f32; 3]);
+        for (px, py) in [(0u32, 0u32), (1, 2), (3, 3)] {
+            let (u, v) = ((px as f32 + 0.5) / 4.0, (py as f32 + 0.5) / 4.0);
+            assert!((sample(&m, u, v) - f32::from(m.data[((py * 4 + px) * 4) as usize]) / 255.0).abs() < 1e-6, "({px}, {py})");
+        }
+        assert!((sample(&m, 0.25, 0.125) - (sample(&m, 0.125, 0.125) + sample(&m, 0.375, 0.125)) / 2.0).abs() < 1e-6, "between");
     }
 
     #[test]
