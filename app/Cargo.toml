@@ -3,7 +3,7 @@
 # the engine (default-members).
 [package]
 name = "nwn-landscaper"
-version = "0.8.5"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.98"
 license = "GPL-3.0-or-later"

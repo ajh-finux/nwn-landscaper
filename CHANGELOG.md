@@ -6,6 +6,54 @@ All notable changes to the Landscaper engine; the editor's are in
 and the editor, or the files it writes. [nwn-bake](https://github.com/plenarius/nwn-bake) has its own changelog. Changes not
 released yet wait in `changelog.d/`, a file each, until the release puts them in its section.
 
+## 0.9.0
+
+- **An AI in the session: MCP participants and the session's chat.** A live session has a chat on its event stream
+  (`POST /api/session/chat`, a `chat` event, the last 50 messages in each hello and join; 2,000 characters a message, kept in
+  memory, never part of the area or its undo). A participant joins with a `kind`, `agent` for an AI through landscaper-web's
+  MCP server, and presence says which. `POST /api/session/look` draws an AI's copy of the area in game with nwn-bake: exported
+  into a scratch folder (never the user's `hak` or `modules`), one view at a time, as a heavy job, cached by the area and the
+  view; refused without the game's files ([An AI in the session](docs/handbook/mcp.md),
+  [the design](docs/DESIGN-shared-editing.md#ai-participants)).
+- **Deep water at swim depth.** The Export settings' **Deep water: Swim depth** (`"deep_water": "swim"`) lays the walkmesh
+  over deep water 0.9 m under the surface, or on the bed where that is higher, so a swim animation's swimmer keeps its head
+  above the water; the ground and water look the same
+  ([Walkable deep water](docs/handbook/export.md#walkable-deep-water)). Closed and Walkable export as before.
+- **Walked deep water's surface row.** Walkable and Swim depth write deep water with `surfacemat.2da` row 17 unless the area
+  chooses another (the dialog's surface row, `"deep_water_surface"` in `export`, 0 to 255), for modules whose row 17 also
+  marks chasms or lava ([Walkable deep water](docs/handbook/export.md#walkable-deep-water)).
+- **Swim depth's shore strip wades.** At swim depth, only walkmesh 0.8 m or more under the water takes the deep-water surface;
+  the slope up to the shore keeps the wading surface, so a swim script doesn't swim a creature that sticks out of the water.
+- **No dark line where the area's ground meets the edge scenery.** The ground past the area's edge now takes the area's own
+  shadow map: trees and other baked objects shade it as they shade the area, and its shade is stored as the area's is. Before, a
+  tree past the north edge darkened the area's ground up to the edge and not beyond it (a measured 75 against 97 on a GTX
+  1050), and the halo's terrain shade came out lighter (0.87 against 0.73 for the same shade).
+- **Invites: other team users edit an area live, in its owner's workspace.** The owner of an area (or an admin) invites named
+  team users, with an optional end (`POST /api/invites`, `/api/invites/revoke`, `GET /api/invites`, `/api/invites/shared`,
+  `/api/invites/people`), kept in `invites.json` beside `assignments.json`: a file that doesn't parse stops the server. An
+  invitee's requests carry `in=<owner>` and are checked in one place: they reach only that area's live session and what the
+  editor reads to show it, never another area, export, publish, save, delete, scripts, blueprints or uploads. Revoking, or an
+  invite running out, takes them out of the live session at once. An invite to an area imported from the module stands while
+  the owner's assignment does. The audit log records invites, revokes, joins and refusals
+  ([Invites](docs/TEAM-SERVER.md#invites), [Share live](docs/handbook/share-live.md#invite-others-on-a-team-server)).
+- **The MCP server comes with the download.** The archives carry landscaper-web's MCP server in `web/mcp/` with its packages
+  installed and their licences (`THIRD-PARTY-LICENSES-MCP.txt`), so an AI client points at `web/mcp/server.js` and nothing is
+  installed but Node.js 24 ([An AI in the session](docs/handbook/mcp.md)). The installers don't carry it.
+- **Share live: several editors on one area at once.** The engine keeps one ordered log of the area's edit commands and pushes it
+  to every editor in the session as Server-Sent Events, each stream on a thread of its own; it saves what one editor uploads
+  through the area's own save, and keeps the changes not saved yet in `areas/<name>.session.jsonl`, so a restart loses none.
+  While an area is shared its own save and delete are refused (409, `live`)
+  ([Share live](docs/handbook/share-live.md), [the design](docs/DESIGN-shared-editing.md)).
+- **Trees as placeables is the default.** An area that never chose now writes its trees as shaded placeables rather than
+  baking them into every tile they stand over: the vale showcase's hak goes from 53 to 29 MB. On a GTX 1050 the vale and the
+  grassland drew as fast as baked, and the dense forest about 16% slower (80 to 67 frames a second)
+  ([Trees as placeables](docs/handbook/export.md#trees-as-placeables)). `"trees": "baked"` in the area's `export`, or
+  `LS_TREE_PLACEABLES=0`, bakes them as before.
+- **Deep water can be walkable**, for modules that script swimming. The Export settings' **Deep water: Walkable**
+  (`"deep_water": "walkable"` in the area's `export`) keeps the deep-water surface but makes it walked ground for the
+  walkmesh, the path nodes and the path check; the module marks row 17 walkable in its own `surfacemat.2da`
+  ([Walkable deep water](docs/handbook/export.md#walkable-deep-water)). Off by default, and the export is unchanged then.
+
 ## 0.8.5
 
 - **Blended ground is the default.** Where textures meet, the game now mixes the library textures as it draws, unless the
