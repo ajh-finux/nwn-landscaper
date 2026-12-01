@@ -38,6 +38,11 @@ images:
   - [docs/assets/showcase/dunes-sunset.webp, "A dune desert at sunset: 16 × 16 tiles (160 × 160 m) · 20 MB hak · 100 baked objects"]
   - [docs/assets/showcase/cave-ramp-brazier.webp, "A cave descent: 12 × 10 tiles (120 × 100 m) · 18 MB hak · 240 baked objects"]
   - [docs/assets/showcase/plains-crest.webp, "Rolling grassland: 16 × 16 tiles (160 × 160 m) · 22 MB hak · 334 baked objects"]
+related:
+  # The Vault page's Related projects, in order: our other tools.
+  - ["NWN Bake", "https://neverwintervault.org/project/nwnee/other/tool/nwn-bake"]
+  - ["NUI Designer", "https://neverwintervault.org/project/nwnee/other/tool/nui-designer"]
+  - ["Clean Models Extended Edition", "https://neverwintervault.org/project/nwnee/other/tool/clean-models-extended-edition-model-decompile-repair-and-compile"]
 files:
   - release: app
     asset: "nwn-landscaper-{{app}}-windows-x86_64-setup.exe"
