@@ -1,9 +1,10 @@
 # Design: shared editing
 
-Status: step 3 built (invites on a team server: other signed-in team users join an area's session in its owner's workspace).
-Written 2026-11-30. Step 1, every map change as a plain-JSON command applied by one function, is landscaper-web's
-`js/commands.js` (its pull request 209); step 2 is the ordered command log, pushed live, saved through the area's own save.
-Later steps: a guest link for your own machine (below), an undo of one's own per person, and AI participants through MCP.
+Status: step 4 built (an undo of one's own per person, whatever others changed since). Written 2026-11-30. Step 1, every map
+change as a plain-JSON command applied by one function, is landscaper-web's `js/commands.js` (its pull request 209); step 2
+is the ordered command log, pushed live, saved through the area's own save; step 3 is invites on a team server (other
+signed-in team users join an area's session in its owner's workspace). Later steps: a guest link for your own machine
+(below), and AI participants through MCP.
 
 Several editors open one area and change it at once; each sees the others' changes as they are made. The engine (this
 repository, `src/serve/session.rs`) keeps one ordered log of the area's commands and pushes it to every editor; it never runs a
@@ -110,11 +111,46 @@ an editor's commands in the order it made them. Someone else's commands that arr
 under it. Two people who add a thing, an object or an entrance at once may pick the same id: the one applied later takes the next
 free id, the same in every editor, as every editor applies them in the same order.
 
-**Undo and redo while shared** are commands in the log, applied when they come back, and allowed only on one's own latest
-change: the editor tracks which participant's command each of the area's undo steps holds. An undo also carries `if_last`, the
-last command its sender saw; the engine refuses it when another came in between. It may not reach a command before the
-**floor**, the latest place any participant joined from: someone who loaded the area as saved there has no undo step for what
-came before. An undo of one's own per person is a later step.
+## Undo of one's own
+
+Ctrl+Z takes back the editor's own last change, even when others have changed the area since, and keeps theirs; Ctrl+Y makes it
+again. Without sharing, undo is the area's own undo stack, as before.
+
+The area's undo stack can't do this: its steps are in the log's order, so undoing an earlier step takes back everything after
+it, and an editor that joined late, or loaded the area again (a resync), has no steps for what came before. So the undo is a
+command of its own, `revert`, that **carries what it needs** (landscaper-web's `js/revert.js`): what the change found and what
+it left, `b` and `a`. Every editor applies it at its place in the log as a **three-way revert**: each value goes back to `b`
+only where the area still holds `a`; where someone changed it since, it stays as they left it. A late joiner and a resynced
+editor apply it to the same area as everyone else, so the result is the same, byte for byte. A redo is the same command with
+`b` and `a` swapped.
+
+What a `revert` carries:
+
+- **Samples** (`grid`, and `band` for the band past the edge): the rectangle the change touched, and for each channel
+  (height, paint, chasm) a bit mask of the samples it changed and their values before and after, base64. Each channel goes back
+  on its own: Bob's lowering over Ann's paint keeps his heights while her paint goes. Paint is compared and written by texture
+  id (`pal`: the palettes before and after), as indices move once someone adds a texture; textures the change added leave the
+  palette only when nothing paints with them.
+- **Records** with ids (`records`: objects, things, entrances, water): one added is taken out, one taken out is put back at its
+  place, one changed gets back each field (recursively) that still holds what the change left. Water bodies have ids for this
+  (`Area.giveWaterIds`: an older save's get the next free ones in order, the same in every editor).
+- **Fields** (`fields`): settings, atmosphere, the ceiling height and the like, as a patch key by key; ambience particles as
+  the ones added and taken out; tile lights tile by tile.
+
+Values are compared as a save keeps them, since a late joiner holds what the save kept: objects' numbers rounded and defaults
+left out, the band's heights to the centimetre, a weightless blend as 0. A revert that writes band samples marks the band as
+shaped in every editor, as one loaded from a save can't tell it is still its first fill.
+
+How it is found: when an editor's own command is applied (and each time it is applied again under someone else's), the area's
+undo base still holds the area as the command found it, so the change is what differs from it (`changeOf`). When the command
+comes back from the engine, its last application was at its place in the log, and that change is kept: the last 40. A change
+whose `revert` would pass the engine's 2 MB limit (a whole heightmap of a 32 by 32 area is about 2.8 MB) is kept as too big:
+its undo says so and goes on to the change before it.
+
+The `revert` is applied in its sender's editor at once and sent like any edit, so it needs no `if_last` and no floor: both
+stay in the engine for older editors' plain `undo` and `redo` commands. An undo or redo waits while one of the editor's own
+changes is on its way, as the change's carried values aren't final until it is in the log. The status bar says when part of an
+undo stayed as someone else left it.
 
 ## Saving
 

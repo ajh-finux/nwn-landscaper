@@ -19,8 +19,12 @@ and autosave takes over again.
 ## While shared
 
 - **Saving:** the engine saves the area a second or so after everyone stops changing it. Each editor's own autosave is off.
-- **Undo and redo** take back only your own latest change: if someone changed the area after it, the status bar says whose
-  change is the latest, and nothing is undone. A change from before someone joined can't be undone either.
+- **Undo and redo** take back your own changes, your last 40, even when others have changed the area since. Ctrl+Z undoes
+  your latest change and leaves everyone else's as they made it: where someone has painted, raised or moved something over
+  part of your change since, that part stays theirs, and the status bar says so (`Partly undone: 12 parts others changed since
+  stay as they left it.`). Ctrl+Y makes your change again, in the same way. Others' undo never takes back your changes.
+- **A change too big to undo while shared**, such as a whole heightmap, says so when you press Ctrl+Z, and stays; the next
+  Ctrl+Z goes on to the change before it. Undo waits a moment after a change, until the change has reached the others.
 - **The connection drops:** the status bar says `connection lost: edits wait, reconnecting…`, the tools stop taking edits,
   and the editor reconnects by itself. Nothing is lost when the engine restarts.
 - **Canvases** can't be shared live, only single areas.
