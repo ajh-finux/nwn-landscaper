@@ -53,7 +53,10 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
                 &deleted.as_ref().map_or_else(|e| format!("{e:#}"), |kept| format!("set aside in {kept}")),
             );
             match deleted {
-                Ok(_) => json_response(200, &serde_json::json!({ "deleted": name })),
+                Ok(_) => {
+                    super::invites::end_area(&name);
+                    json_response(200, &serde_json::json!({ "deleted": name }))
+                }
                 Err(e) if e.downcast_ref::<Denied>().is_some() => fail(403, &e),
                 Err(e) if e.downcast_ref::<NoArea>().is_some() => fail(404, &e),
                 Err(e) => match e.downcast_ref::<InUse>() {
@@ -141,7 +144,8 @@ pub(super) fn guard_assignment(name: &str, referenced: &[String]) -> Result<()> 
     for n in std::iter::once(name).chain(referenced.iter().map(String::as_str)) {
         anyhow::ensure!(crate::workspace::plain_name(n), "bad area name {n:?}");
     }
-    if crate::workspace::acting_admin() {
+    // (An invitee's request was checked whole, the owner's assignments included, before it got here: serve/invites.rs.)
+    if crate::workspace::acting_admin() || crate::workspace::guest_of().is_some() {
         return Ok(());
     }
     let me = crate::workspace::acting_user();
@@ -158,7 +162,12 @@ pub(super) fn guard_assignment(name: &str, referenced: &[String]) -> Result<()> 
 /// A new (not imported) area can't take an existing area's name or tag. Refused, too, when the module's area list isn't
 /// available (a review service that has never answered): the name can't be checked.
 pub(super) fn guard_new_name(name: &str) -> Result<()> {
-    if !crate::workspace::acting_admin() && crate::import::recorded(name)?.is_none() && crate::import::production_name(name)? {
+    // (An invitee only ever saves the owner's existing area, through its live session.)
+    if !crate::workspace::acting_admin()
+        && crate::workspace::guest_of().is_none()
+        && crate::import::recorded(name)?.is_none()
+        && crate::import::production_name(name)?
+    {
         return Err(Denied::ProductionName(name.to_string()).into());
     }
     Ok(())
@@ -355,6 +364,7 @@ pub(super) fn save_area(name: &str, body: &[u8], new: bool, replace: bool, base:
     // that one.
     if replace && (new || other()) {
         let _ = std::fs::remove_file(dir.join(format!("{name}.underlay")));
+        super::invites::end_area(name);
     }
     if let Some(old) = &old {
         if replacing > 0 {

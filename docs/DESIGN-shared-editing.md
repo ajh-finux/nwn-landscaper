@@ -1,9 +1,9 @@
 # Design: shared editing
 
-Status: step 2 built (an ordered command log, pushed live, saved through the area's own save). Written 2026-11-30. Step 1, every
-map change as a plain-JSON command applied by one function, is landscaper-web's `js/commands.js` (its pull request 209). Later
-steps: an undo of one's own per person, invite tokens for people who aren't signed in to the workspace, and AI participants
-through MCP.
+Status: step 3 built (invites on a team server: other signed-in team users join an area's session in its owner's workspace).
+Written 2026-11-30. Step 1, every map change as a plain-JSON command applied by one function, is landscaper-web's
+`js/commands.js` (its pull request 209); step 2 is the ordered command log, pushed live, saved through the area's own save.
+Later steps: a guest link for your own machine (below), an undo of one's own per person, and AI participants through MCP.
 
 Several editors open one area and change it at once; each sees the others' changes as they are made. The engine (this
 repository, `src/serve/session.rs`) keeps one ordered log of the area's commands and pushes it to every editor; it never runs a
@@ -42,7 +42,9 @@ a few hundred bytes, not an 8 MB area), changes are pushed, and only map changes
 
 Every request is an API request (the `X-Landscaper: 1` header, the request gate in `src/serve.rs`), through the editor's
 `api()`. A team server checks the participant's assignment of the area as for any other route, and a participant id belongs
-to the signed-in user who joined with it.
+to the signed-in user who joined with it. A participant's name (`by`) on a team server is their sign-in name (the proxy's name
+header, else their user name), whatever the editor sends. An invitee's requests carry `in=<owner>` and are checked whole before
+the session sees them (see "Invites" below).
 
 | Request | Body | Answer |
 |---|---|---|
@@ -70,6 +72,7 @@ The stream's events, each one line of JSON:
 | `saved` | `{ seq, version, fingerprint }` |
 | `resync` | `{ why }`: this editor differs from the save |
 | `reload` | `{ why }`, then the stream ends: the editor is too far behind, ahead of the log, or the session it knew is gone |
+| `removed` | `{ why }`, then the stream ends: an invitee's invite was revoked or ran out; they don't join again |
 | `ping` | `{ head }`, every 5 s when nothing else is sent |
 
 `after` is the last command the editor applied; the stream starts at the next one, so a reconnect resumes without a gap or a
@@ -130,6 +133,35 @@ unsaved commands, is answered `upload: true`, and that editor sends the snapshot
 While a session is open, or its log holds unsaved commands, the area's own save and delete are refused (409, `live: true`): they
 would go past the session. The editor opens an area that others edit live by joining their session. An editor leaving uploads a
 snapshot first when the log is ahead of the last save, and its autosave takes over again.
+
+## Invites
+
+On a team server each workspace is its owner's, and the session of an area lives in it (its key is the workspace's `areas/`
+path). An invite (docs/TEAM-SERVER.md "Invites") lets another signed-in user's editor work in that workspace for that area:
+it sends `in=<owner>` with every request, the engine checks it in one place (`src/serve/invites.rs`) and then answers the
+session's routes as for the owner, with the invitee as the participant. Nothing in the session itself changed: it orders the
+invitee's commands like anyone's, and its snapshot save stays the only writer. Two things are new:
+
+- **Taken out at once.** A revoke takes the user's participants out of the session (`State::remove_user`) and wakes the
+  streams; theirs sends `removed` with the reason and ends, and their next command is refused by the invite check. An invite
+  that runs out is found by the invitee's own stream, which checks it at every ping, so within 5 s.
+- **Which name.** A participant's name comes from the sign-in identity, so the others see the name each person signed in
+  with, not one they typed.
+
+### A guest link on your own machine (later)
+
+On your own machine there is no sign-in: the engine answers this machine only, and every request is its one user's. Letting
+someone else in means a second way to say who is asking, scoped to one session. The plan, not built:
+
+- The owner makes a link from the area's Share live: the engine mints a random token (32 bytes, kept hashed in the data folder
+  with the area, an end, and a revoked mark) and the link carries it once; the guest's editor turns it into an HttpOnly,
+  SameSite=Strict cookie of its own and drops it from the address.
+- The engine would have to answer more than 127.0.0.1 (a `--share` bind, or a tunnel), and its request gate would take a
+  request from elsewhere only with such a cookie.
+- A request with the cookie goes through the same single check as an invitee's here, with the token standing for the invite:
+  the session routes and the reads of that one area, nothing else. Its participant's name is the one the guest gives, marked as
+  a guest.
+- Revoking the link marks the token and takes its participants out, exactly as a revoked invite does.
 
 ## Failure cases
 

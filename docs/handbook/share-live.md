@@ -25,4 +25,27 @@ and autosave takes over again.
   and the editor reconnects by itself. Nothing is lost when the engine restarts.
 - **Canvases** can't be shared live, only single areas.
 - **Who can join:** on your own machine the engine answers this machine only, so the editors sharing are browser tabs on it.
-  On a team server each workspace is its owner's, so it is you on several computers. Inviting someone else in comes later.
+  On a team server each workspace is its owner's: it is you on several computers, and the people you invite (below).
+
+## Invite others on a team server
+
+On a team server you can let other team users edit one of your areas with you, live, in your workspace.
+
+1. Open the area, then **File, Invite…**.
+2. Type or pick their sign-in name, choose how long (**Until I revoke it**, or 1 hour up to 30 days), and click **Invite**.
+3. The dialog lists who is invited and until when. **Revoke** ends someone's invite.
+
+The person you invite finds the area in **File, Open**, under **Shared with me**. Opening it joins its live session at once,
+whether or not you are editing it then; the top bar says `editing alice's town by invite`, with **Back to mine**. They see
+the area and its pictures and things, and edit it with you. They can't export, check, publish, save a version of or delete it,
+open your other areas, or see your scripts, blueprints and uploads; those menu items are off, and the engine refuses them.
+
+- **Revoking, or an invite running out,** ends their session at once (within 5 seconds for one that runs out): a message
+  says why, their changes until then stay in the area, and **Back to my workspace** takes them to their own areas.
+- **Deleting the area** ends its invites. A new area of the same name needs new ones.
+- **An area imported from the module** can be shared while your assignment of it stands: when it ends, so do the invites you
+  made. An admin's invite doesn't need your assignment.
+- **Admins** can invite people to anyone's area, from **Open** on that person's workspace (read-only for the admin), and see
+  every invite in the Activity log.
+
+On your own machine there are no invites yet: sharing is between your own browser tabs.

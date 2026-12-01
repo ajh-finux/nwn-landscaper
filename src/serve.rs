@@ -16,6 +16,7 @@ mod export;
 mod files;
 mod haks;
 mod import;
+mod invites;
 mod open_files;
 mod packs;
 mod previews;
@@ -181,6 +182,7 @@ pub fn serve(bind: &str, port: u16, web: &Path, reload_on_rebuild: bool) -> Resu
     if crate::workspace::team() {
         crate::assignments::check()?;
         crate::marker::check()?;
+        crate::invites::check()?;
     }
     if crate::review::active() {
         crate::review::read_kept_areas();
@@ -616,8 +618,9 @@ struct Ask<'a> {
 
 /// The API's areas, asked in turn: each answers the requests that are its own and returns `None` for the rest. No two
 /// match the same request; anything left is a file of the editor (GET) or refused with 405.
-const ROUTES: [fn(&mut Ask<'_>) -> Option<Answer>; 15] = [
+const ROUTES: [fn(&mut Ask<'_>) -> Option<Answer>; 16] = [
     team::route,
+    invites::route,
     session::route,
     app::route,
     haks::route,
@@ -711,11 +714,13 @@ fn meta_policy(html: &str) -> Option<String> {
     None
 }
 /// What the editor may send while an admin views another builder's workspace (the `ls_as` cookie): reads, going back to their
-/// own workspace (`/api/view-as`), and checking paths (`/api/check` and `/api/canvas-check`, which install nothing). The
+/// own workspace (`/api/view-as`), checking paths (`/api/check` and `/api/canvas-check`, which install nothing), and inviting
+/// others to the area on show or revoking that (`/api/invites`, which changes the team's invites, not the workspace). The
 /// editor's `api()` sends nothing else then; anything else is refused with 403.
 fn read_only_allows(method: &Method, path: &str) -> bool {
     matches!(method, Method::Get | Method::Head)
-        || (*method == Method::Post && matches!(path, "/api/view-as" | "/api/check" | "/api/canvas-check"))
+        || (*method == Method::Post
+            && matches!(path, "/api/view-as" | "/api/check" | "/api/canvas-check" | "/api/invites" | "/api/invites/revoke"))
 }
 
 /// [`answer`] without the security headers.
@@ -759,7 +764,17 @@ fn answer_request(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Repl
             (me, looking)
         })
     };
+    // An invitee working in someone else's workspace (`in=<owner>`): checked whole in one place, before anything else looks at
+    // the request, and never mixed with an admin's read-only view.
+    let guest = match &who {
+        Ok((me, _)) => match invites::guest_request(me, req.method(), path, &Query::new(query)) {
+            Ok(g) => g,
+            Err(refused) => return refused.into(),
+        },
+        Err(_) => None,
+    };
     let (me, viewing) = match who {
+        Ok((me, _)) if guest.is_some() => (me, None),
         Ok((me, looking)) => {
             let looking = looking
                 .filter(|u| crate::workspace::team() && me.admin && *u != me.user && crate::workspace::workspaces_dir().join(u).is_dir());
@@ -783,6 +798,12 @@ fn answer_request(req: &mut tiny_http::Request, web: &Path, gate: &Gate) -> Repl
     crate::workspace::set_user(if crate::workspace::team() { Some(viewing.clone().unwrap_or_else(|| me.user.clone())) } else { None });
     // Who is acting (an admin reading someone's workspace still acts as themselves: assignments are theirs, not the workspace's).
     crate::workspace::set_acting(&me.user, me.admin);
+    // (In the owner's workspace an invitee is no admin, whoever they are: their invite is all they bring.)
+    if let Some(invites::Guest::Owner(owner)) = &guest {
+        crate::workspace::set_user(Some(owner.clone()));
+        crate::workspace::set_acting(&me.user, false);
+        crate::workspace::set_guest(Some(owner.clone()));
+    }
     let method = req.method().clone();
     let mut ask = Ask { req, method, path, query: Query::new(query), me, viewing };
     if path == "/api/session/events" {

@@ -120,6 +120,17 @@ pub fn log_refused(user: Option<&str>, code: u16, why: &str) {
     );
 }
 
+/// [`log`], at most once a minute for each `key`: refusals a client can repeat at will (an invitee's page asking a route their
+/// invite doesn't reach), which would otherwise fill the log.
+pub fn log_limited(key: &str, action: &str, area: Option<&str>, ok: bool, detail: &str) {
+    static LAST: Mutex<Option<Throttle>> = Mutex::new(None);
+    if crate::workspace::team()
+        && LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(Throttle::default).allow(key, Instant::now())
+    {
+        log(action, area, ok, detail);
+    }
+}
+
 /// At most one line a minute per address, for at most [`Throttle::MAX`] addresses a minute: the addresses seen in the last
 /// minute are all it keeps, so many senders can't grow it (or the log) without limit.
 #[derive(Default)]

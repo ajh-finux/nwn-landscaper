@@ -140,6 +140,8 @@ struct State {
     last_save: Option<Instant>,
     /// Why the session ended under its editors (the area saved past it), who then reload.
     ended: Option<String>,
+    /// Participants taken out of the session (an invite revoked or ended), with why: their streams say so and end.
+    removed: VecDeque<(String, String)>,
 }
 
 impl State {
@@ -160,6 +162,7 @@ impl State {
             reports: BTreeMap::new(),
             last_save: None,
             ended: None,
+            removed: VecDeque::new(),
         }
     }
 
@@ -233,6 +236,19 @@ impl State {
         if self.upload.as_ref().is_some_and(|u| u.0 == pid) {
             self.upload = None;
         }
+    }
+
+    /// Takes `user`'s participants out, with `why` for their streams to say. How many it took out.
+    fn remove_user(&mut self, user: &str, why: &str) -> usize {
+        let gone: Vec<String> = self.participants.iter().filter(|p| p.user == user).map(|p| p.pid.clone()).collect();
+        for pid in &gone {
+            self.leave(pid);
+            self.removed.push_back((pid.clone(), why.to_string()));
+        }
+        while self.removed.len() > PARTICIPANTS_MAX * 4 {
+            self.removed.pop_front();
+        }
+        gone.len()
     }
 
     /// Checks that `pid` is in the session and is `user`'s.
@@ -525,6 +541,26 @@ pub(super) fn busy(name: &str) -> bool {
     busy
 }
 
+/// The session of `owner`'s area `area`, if one is open (team server; a session's key is its workspace's `areas/` path).
+fn open_in(owner: &str, area: &str) -> Option<Arc<Session>> {
+    let key = crate::workspace::workspaces_dir().join(owner).join("areas").join(area);
+    sessions().get(&key).cloned()
+}
+
+/// Takes team user `user` out of the live session of `owner`'s area `area` at once, if they are in it: their streams end with
+/// `why`, and their next command is refused (their invite is checked first, serve/invites.rs). How many editors it took out.
+pub(super) fn remove_user(owner: &str, area: &str, user: &str, why: &str) -> usize {
+    let Some(s) = open_in(owner, area) else { return 0 };
+    let n = s.lock().remove_user(user, why);
+    s.wake.notify_all();
+    n
+}
+
+/// Whether `owner`'s area `area` is being edited live now ("Shared with me" says so).
+pub(super) fn live_in(owner: &str, area: &str) -> bool {
+    open_in(owner, area).is_some_and(|s| !s.lock().participants.is_empty())
+}
+
 fn answer(r: Result<serde_json::Value, Refused>) -> Answer {
     match r {
         Ok(v) => json_response(200, &v),
@@ -576,7 +612,10 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
             };
             let given = serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["name"].as_str().map(clean_name));
             let by = if crate::workspace::team() { cx.me.name.clone() } else { given.unwrap_or_else(|| clean_name("")) };
-            answer(join(&name, &by, &user))
+            let joined = join(&name, &by, &user);
+            let whose = crate::workspace::guest_of().map_or_else(|| "their own".to_string(), |o| format!("{o}'s, by invite"));
+            crate::audit::log("join", Some(&name), joined.is_ok(), &format!("the live session of {whose} {name}"));
+            answer(joined)
         }
         (Method::Post, "/api/session/leave") => answer(leave(&name, &pid, &user)),
         (Method::Post, "/api/session/command") => match read_body(cx.req, COMMAND_MAX) {
@@ -760,6 +799,9 @@ pub(super) struct EventStream {
     /// The session id the editor had (empty for a new one): another means the session it knew is gone.
     wanted: String,
     headers: Vec<Header>,
+    /// An invitee's stream: (owner, user), whose invite to the area is checked again at every ping, so one that ends lets
+    /// them go within one ping even with nobody revoking it.
+    guest: Option<Box<(String, String)>>,
 }
 
 /// Opens participant `pid`'s event stream (`GET /api/session/events`). A stream keeps a thread of its own, not one of the
@@ -809,7 +851,8 @@ pub(super) fn events(cx: &mut Ask<'_>) -> Reply {
         }
         s.wake.notify_all();
     }
-    Reply::Events(EventStream { session: s, pid, after, wanted: cx.query.text("session"), headers: Vec::new() })
+    let guest = crate::workspace::guest_of().map(|owner| Box::new((owner, cx.me.user.clone())));
+    Reply::Events(EventStream { session: s, pid, after, wanted: cx.query.text("session"), headers: Vec::new(), guest })
 }
 
 impl EventStream {
@@ -868,8 +911,18 @@ impl EventStream {
         loop {
             let mut out = String::new();
             let mut end = false;
+            // (Read before the session's lock is taken: the records are a file.)
+            let lapsed = self.guest.as_deref().and_then(|(owner, user)| crate::invites::lapsed(owner, &s.name, user));
             {
                 let mut st = s.lock();
+                if let Some(why) = lapsed {
+                    st.leave(&self.pid);
+                    s.wake.notify_all();
+                    event(&mut out, "removed", &serde_json::json!({ "why": why }));
+                    drop(st);
+                    w.write_all(out.as_bytes())?;
+                    return w.flush();
+                }
                 let waited = Instant::now();
                 loop {
                     st.sweep();
@@ -892,6 +945,11 @@ impl EventStream {
                     }
                     if let Some(why) = &st.ended {
                         event(&mut out, "reload", &serde_json::json!({ "why": why }));
+                        end = true;
+                        break;
+                    }
+                    if let Some((_, why)) = st.removed.iter().find(|(p, _)| *p == self.pid) {
+                        event(&mut out, "removed", &serde_json::json!({ "why": why }));
                         end = true;
                         break;
                     }
@@ -942,7 +1000,7 @@ impl EventStream {
                     }
                     // (Waking at least every GRACE: a participant who left without a word is swept and the others told.)
                     st = s.wake.wait_timeout(st, left.min(GRACE)).unwrap_or_else(PoisonError::into_inner).0;
-                    if !st.participants.iter().any(|p| p.pid == self.pid) {
+                    if !st.participants.iter().any(|p| p.pid == self.pid) && !st.removed.iter().any(|(p, _)| *p == self.pid) {
                         // (Swept while its stream was open can't happen; a leave can: the stream ends.)
                         end = true;
                         break;

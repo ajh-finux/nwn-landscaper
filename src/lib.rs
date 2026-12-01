@@ -34,6 +34,7 @@ mod gitea;
 mod haks;
 mod heightmap;
 mod import;
+mod invites;
 mod itemprops;
 mod keep;
 mod marker;

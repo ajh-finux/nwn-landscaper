@@ -14,7 +14,7 @@ without holding all of it:
 - **Protected:** the module. A builder can start any new area, but can only import an *existing* area of the module when an admin has
   assigned it to them, and the server never holds a copy of the module when a review service is configured (below).
 - **Not prevented:** a builder who is assigned an area sees that area. The aim is that each person sees what they need, with a
-  record of it (audit log, hidden mark).
+  record of it (audit log, hidden mark). The same goes for whoever the owner invites to edit an area live (see "Invites").
 
 ## Game files
 
@@ -42,7 +42,8 @@ own workspace, never there. Two things are worth knowing:
   SameSite=Strict) that applies only to reads, so the editor is read-only there (no autosave, export, check or import) with a
   "Back to mine" button. The engine holds that too: while the cookie names another workspace, it answers 403 ("`<user>`'s
   workspace is read-only here: nothing was changed") to every request but reads (`GET`, `HEAD`), going back (`POST
-  /api/view-as`) and checking paths (`POST /api/check`, `POST /api/canvas-check`), whatever client sends it. Admins also read
+  /api/view-as`), checking paths (`POST /api/check`, `POST /api/canvas-check`) and inviting to that workspace's areas (`POST
+  /api/invites`, `/api/invites/revoke`, which change the team's invites, not the workspace), whatever client sends it. Admins also read
   the activity log, manage assignments, and may write scripts.
 
 ## Requests from other sites
@@ -161,7 +162,67 @@ start). When the service stops answering:
   area, exporting, checking and importing are refused with "the module's area list isn't available": a new area's name can't
   be checked against the module's.
 
-## Canvases
+## Invites
+
+An *invite* lets a named team user edit one area of someone else's workspace with its owner, live, through the area's live
+session ([DESIGN-shared-editing.md](DESIGN-shared-editing.md), [the handbook](handbook/share-live.md#invite-others-on-a-team-server)).
+The owner of the area invites, and so may an admin, to anyone's. Stored in `invites.json` beside `assignments.json`, one row
+each (owner, area, user, who invited, when, the end if any, when and by whom revoked), and treated the same way: a file that
+doesn't parse stops the server at start and is never read as empty or written over.
+
+| Request | Who | Answer |
+|---|---|---|
+| `GET /api/invites?area=&owner=` | the owner; an admin for anyone (all, without `owner`) | `{ invites: [{ owner, area, user, by, by_admin, at, expires_at, revoked_at, revoked_by, active }] }` |
+| `POST /api/invites?area=&user=[&hours=][&owner=]` | the owner, or an admin | the invite; an active one is renewed |
+| `POST /api/invites/revoke?area=&user=[&owner=]` | the owner, or an admin | `{ ended, removed }` |
+| `GET /api/invites/shared` | anyone | `{ shared: [...] }`: the invites that let me in, each with `live` |
+| `GET /api/invites/people` | anyone | `{ people: [...] }`: the sign-in names with a workspace, to pick from |
+
+`owner` defaults to the one asking; only an admin may name another. `hours` is a whole number from 1 to 8,760 (a year);
+without it, or 0, the invite runs until revoked. The area must be a single area of the owner's (a canvas can't be shared
+live), and the user can't be its owner. An invite to an area that is deleted, or replaced by a new area of its name, ends.
+
+### What an invitee may do
+
+An invitee's editor sends `in=<owner>` with every request for the shared area. One function checks such a request before any
+route sees it (`src/serve/invites.rs`, `guest_request`), and every rule below is decided there:
+
+- **The area's live session:** every `/api/session` route for an area an active invite names: join, leave, commands, reports,
+  the stream, and the snapshot the session saves (the session's save stays the only writer of the area).
+- **What the editor reads to show that area:** the area (`GET /api/area`), its underlay (`GET /api/underlay`), and its
+  import's and those of the imports its paint and objects use: originals (`/api/originals`), pictures (`/api/import/`,
+  `/api/import-file/`) and standing models (`/api/model/@import:...`). Each in the owner's workspace.
+- **The game's own content,** read as the invitee in their own workspace, never the owner's: `/api/me`, the game's models and
+  textures, placeables, blueprints, skies, the particle pack, the review service's previews, and the editor's files.
+- **Nothing else.** Any other route with `in=` is refused with 403 and logged: the owner's area list and other areas, save,
+  delete, export, check, publish, package, try on dev, save version, re-import, import, picking a texture, changing the
+  underlay, scripts, the owner's own blueprints, uploads, canvases, links and doors of the owner's areas, invites, the audit log
+  and admin routes. Someone with no active invite from that owner is refused everything (`you aren't invited ...`).
+- **In the owner's workspace an invitee is never an admin,** whoever they are: their invite is all they bring there.
+
+Why one place: the routes were written for one person in their own workspace, and each checks only that person's
+assignments. Spreading invite checks across them would leave any route that forgets one open to every invitee; one check before
+every route, with an explicit list of what it lets through, refuses a new route until someone decides it belongs on the list.
+The list holds only reads an editor needs to draw the area, because the session already is the only way the area changes, and
+the area's export, its publish and its history are its owner's.
+
+Revoking an invite takes the invitee's editors out of the area's live session at once: their stream ends with a `removed`
+event that says why, and their next request is refused with `"ended": true`, which the editor reads as the end of the session
+rather than a refusal of one change. An invite that runs out is found the same way by the invitee's stream, which checks at
+each ping (every 5 s at most).
+
+### Invites and assignments
+
+An area imported from the module (or one using such an import's ground or objects) needs the owner's assignment of that
+module area. The reading here is the safe one: an invite gives no more than the owner holds, and gives the invitee nothing
+of their own.
+
+- The invitee needs no assignment: the owner's covers the area, and the invitee works in the owner's workspace, where nothing
+  leaves without the owner's own export.
+- An owner's invite stands only while the owner's assignment does. Inviting is refused without it, and when it ends, every
+  request of the invitee's is refused (`"ended": true`), the stream included at its next reconnect.
+- An admin's invite stands without the owner's assignment: an admin could assign the area outright.
+- The invite gives the invitee no assignment: they still can't import the area into their own workspace.
 
 A canvas ([the design](DESIGN-canvas-cut.md), [the handbook](handbook/canvases.md)) is one more item of a builder's workspace,
 next to their areas: `workspaces/<user>/canvases/<name>/`, a header (`canvas.json`) and its ground in blocks of 16 by 16 tiles.
@@ -187,10 +248,11 @@ next to their areas: `workspaces/<user>/canvases/<name>/`, a header (`canvas.jso
 
 - **Audit log:** one JSON line per event in `audit/<year>-<month>.jsonl`: when, who, the client address (the last
   `X-Forwarded-For` entry), what, which area, allowed or refused, and a few words. It records searches, imports, exports,
-  assignments, packages and publishes, an admin viewing a workspace, and refusals. Admins read it with `GET /api/audit` and the
-  **Activity** button. A request without the proxy secret is logged with the address it connected from and no user: its
-  `X-Forwarded-For` and user header are its sender's choice. Refusals are logged once a minute per address, for at most 1,024
-  addresses a minute.
+  assignments, packages and publishes, an admin viewing a workspace, invites (`invite`, `uninvite`), joins of a live session
+  (`join`), refusals, and an invitee's refused requests (`shared`, once a minute per user, owner and route). Admins read it
+  with `GET /api/audit` and the **Activity** button. A request without the proxy secret is logged with the address it
+  connected from and no user: its `X-Forwarded-For` and user header are its sender's choice. Refusals are logged once a minute
+  per address, for at most 1,024 addresses a minute.
 - **Search limit:** builders may search `LANDSCAPER_SEARCH_PER_MIN` (30) and `LANDSCAPER_SEARCH_PER_DAY` (300) times; more is a 429
   and is logged. Admins are not limited. The count is in memory.
 - **Hidden mark:** every export on a team server carries a per-builder, per-area id (12 hex digits, kept in `markers.json`) in the

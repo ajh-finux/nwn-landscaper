@@ -32,6 +32,8 @@ thread_local! {
     static USER: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Who is acting on it, and whether they are an admin.
     static ACTING: RefCell<Option<(String, bool)>> = const { RefCell::new(None) };
+    /// Whose workspace an invitee is working in (serve/invites.rs), when the request is one of theirs.
+    static GUEST: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Turns team mode on (once, at start).
@@ -49,6 +51,17 @@ pub fn team() -> bool {
 pub fn begin_request() {
     USER.with(|u| *u.borrow_mut() = None);
     ACTING.with(|a| *a.borrow_mut() = None);
+    GUEST.with(|g| *g.borrow_mut() = None);
+}
+
+/// Marks this thread's request as an invitee's in `owner`'s workspace (serve/invites.rs `scope`, which has checked it whole).
+pub fn set_guest(owner: Option<String>) {
+    GUEST.with(|g| *g.borrow_mut() = owner);
+}
+
+/// The owner whose workspace this request's invitee works in, or None for anyone's own request.
+pub fn guest_of() -> Option<String> {
+    GUEST.with(|g| g.borrow().clone())
 }
 
 /// Who is acting (the signed-in person, not whose workspace an admin
