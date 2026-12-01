@@ -27,10 +27,10 @@ fn cliff_height() -> f32 {
 }
 const CLIFF_WIDTH: f32 = 0.6;
 
-/// Ground nothing can walk on besides slopes: LS_FLAT's strip, deep water, a cave's void, a chasm.
+/// Ground nothing can walk on besides slopes: LS_FLAT's strip, deep water (unless the area walks it), a cave's void, a chasm.
 pub(crate) fn blocked(x: f32, y: f32) -> bool {
     flat_blocked(x, y)
-        || heightmap::deep_water(x, y, SHALLOW)
+        || (heightmap::deep_water(x, y, SHALLOW) && !heightmap::walks_deep_water())
         || objects::scene().is_some_and(|s| s.blocks(x, y))
         || in_void(x, y)
         || in_chasm(x, y)

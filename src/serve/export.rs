@@ -678,6 +678,7 @@ fn previous_heights(dir: &Path, name: &str) -> Option<crate::heightmap::Heightma
         halo: None,
         tag_prefix: name.to_string(),
         normals: Default::default(),
+        walk_deep: Default::default(),
         bridges: Vec::new(),
     })
 }
