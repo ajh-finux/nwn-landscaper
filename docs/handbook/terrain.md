@@ -44,9 +44,10 @@ what the game shows beyond the area's edge, so the hills, the valley or the shor
 - **Area > Import heightmap** replaces the ground with a greyscale image, its top to the north. Set the heights black and white
   stand for, then stretch the image over the area or keep its shape. A 16-bit PNG is read at full precision; for an 8-bit image,
   tick *Smooth out steps*. Paint, water and things stay where they are, and Undo puts the old ground back.
-- **Area > Underlay** lays a picture under the ground to trace over: a battlemat or a map. **Scale by 2 points**: click two
-  points of the picture a known distance apart and type the distance (`5 ft` works). `U` shows or hides it. It is never
-  exported.
+- **Area > Underlay** lays a see-through picture flat over the ground to trace over: a battlemat or a map. It lies level at
+  the ground's height (in a cave, the dug floor's), so hills and rock walls don't bend it, and a cave shows it over rock not
+  yet dug. **Scale by 2 points**: click two points of the picture a known distance apart and type the distance (`5 ft`
+  works). `U` shows or hides it. It is never exported.
 
 ## Water
 
