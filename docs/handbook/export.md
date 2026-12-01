@@ -168,9 +168,9 @@ not blocked and has no marker; the report says how many there are and how many c
 ## Check without exporting
 
 - **Check paths** runs the path check with nothing exported.
-- **Live** checks paths after each edit, and its button says how it went: **Paths OK** (green), every route gets there;
+- **The paths button** checks paths after each edit and says how it went: **Paths…** while it checks, **Paths OK** (green), every route gets there;
   **N spots** (orange), every route gets there but some tiles are too winding or a passage is closed; **N blocked** (red), routes
-  that don't get there. Its tooltip counts the routes too long for one click. Click it to turn the live check off or on.
+  that don't get there. Its tooltip counts the routes too long for one click. Click it to turn the check after each edit off (**Paths off**) or on.
 - **Markers** (`M`) shows or hides the markers; the checks go on. They start hidden, and the browser remembers your choice.
 
 ## What stops an export
