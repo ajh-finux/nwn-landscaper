@@ -44,9 +44,8 @@ pub fn chasm_fade_u(t: f32) -> f32 {
 /// Builds `<hak_dir>/ls_textures.hak` unless it is up to date; whether it was built.
 pub fn ensure(hak_dir: &Path) -> Result<bool> {
     let path = hak_dir.join(format!("{HAK}.hak"));
-    let stamp_path = paint::data_dir().join(format!("{HAK}.stamp"));
     let stamp = stamp()?;
-    if path.exists() && std::fs::read_to_string(&stamp_path).is_ok_and(|s| s.trim() == stamp) {
+    if current(hak_dir)? {
         return Ok(false);
     }
     let mut hak = ErfWriter::new(*b"HAK ");
@@ -68,9 +67,20 @@ pub fn ensure(hak_dir: &Path) -> Result<bool> {
     }
     std::fs::create_dir_all(hak_dir)?;
     crate::atomic::write(&path, &hak.to_bytes()?)?;
-    std::fs::write(&stamp_path, &stamp)?;
+    std::fs::write(stamp_path(), &stamp)?;
     println!("shared hak: {} ({} library textures)", path.display(), ids.len());
     Ok(true)
+}
+
+/// The file that says which library the last shared hak was built from: the data folder's, whichever `hak/` it went into.
+pub fn stamp_path() -> std::path::PathBuf {
+    paint::data_dir().join(format!("{HAK}.stamp"))
+}
+
+/// Whether `hak_dir`'s shared hak is the library as it is now: [`ensure`] would leave it as it is.
+pub fn current(hak_dir: &Path) -> Result<bool> {
+    let stamp = stamp()?;
+    Ok(hak_dir.join(format!("{HAK}.hak")).exists() && std::fs::read_to_string(stamp_path()).is_ok_and(|s| s.trim() == stamp))
 }
 
 /// Every texture id in the library's catalog.
