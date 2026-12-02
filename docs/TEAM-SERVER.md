@@ -280,7 +280,8 @@ conversations and scripts the area names (`src/areafile.rs`).
 - **Audit log:** one JSON line per event in `audit/<year>-<month>.jsonl`: when, who, the client address (the last
   `X-Forwarded-For` entry), what, which area, allowed or refused, and a few words. It records searches, imports, exports,
   assignments, packages and publishes, an admin viewing a workspace, invites (`invite`, `uninvite`), joins of a live session
-  (`join`), refusals, and an invitee's refused requests (`shared`, once a minute per user, owner and route). Admins read it
+  (`join`), problem reports (`report`, with the report's number and title), refusals, and an invitee's refused requests
+  (`shared`, once a minute per user, owner and route). Admins read it
   with `GET /api/audit` and the **Activity** button. A request without the proxy secret is logged with the address it
   connected from and no user: its `X-Forwarded-For` and user header are its sender's choice. Refusals are logged once a minute
   per address, for at most 1,024 addresses a minute.
@@ -294,6 +295,29 @@ conversations and scripts the area names (`src/areafile.rs`).
 - **Notices:** with `LANDSCAPER_DISCORD_WEBHOOK` set, a message is posted when a builder imports an existing area, tries one that
   isn't theirs, or hits the search limit: at most one of each kind per person every ten minutes, the rest only in the activity
   log. A failed post never fails the request, and its log line never holds the webhook's address (that is its token).
+
+## Reports
+
+With `LANDSCAPER_REPORTS_URL` and `LANDSCAPER_REPORTS_KEY` set, the editor's **Help > Report a problem…** and **Report this**
+send a report to the team's reports hub instead of opening the public report page; without them they say to report to the team.
+
+- `POST /api/report` takes `{ title, text, context: { editor, platform, browser, area_name, errors } }` from a signed-in user
+  (an invitee too: the editor sends it without `in=`, as their own) and answers `{ id, url }`, or an error the editor shows: 503
+  without the two settings, 400 for a report without a title, 502 when the hub is down or refuses (its own words for a 4xx), and
+  429 when the hub says the reporter sent too many. It is allowed in an admin's read-only view of a workspace: it changes none.
+- The engine sends `POST $LANDSCAPER_REPORTS_URL/api/v1/reports` with `Authorization: Bearer $LANDSCAPER_REPORTS_KEY`, as
+  `{ type: "bug", area: "landscaper", title, text, source: "web", reporter_account, private_context }`, and waits 15 s at most.
+  The address is the setting's alone: nothing the page sends goes into it. The page never sees the key.
+- Every field is capped (title 200 characters, text 8,000, each context field 120, 10 errors of 300, the body 64 KB) and has its
+  control characters taken out. The engine's version in the context is its own, not the page's; the context also names the user
+  (`user`). The hub keeps the context for the team.
+- `reporter_account`: with `LANDSCAPER_ACCOUNT_HEADER` set (for Authentik, `X-authentik-uid`, the same id as the `sub` its sign-in
+  gives a website), the value of that header, so the report is the user's own on the hub's site. Set it only when the proxy always
+  sets that header itself: a forward-auth proxy passes on the headers it doesn't set, so a builder could otherwise send another
+  person's id. Unset, a report has no account and the team knows the reporter by `user`.
+- `LANDSCAPER_REPORTS_PAGE` (optional): the page of a report, `{id}` for its number (for example
+  `https://www.example.org/feedback/{id}`); the editor links it after sending.
+- Each report is an audit log line (`report`).
 
 ## Modules, blueprints and scripts
 

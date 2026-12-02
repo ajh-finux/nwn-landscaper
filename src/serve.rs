@@ -718,12 +718,13 @@ fn meta_policy(html: &str) -> Option<String> {
 }
 /// What the editor may send while an admin views another builder's workspace (the `ls_as` cookie): reads, going back to their
 /// own workspace (`/api/view-as`), checking paths (`/api/check` and `/api/canvas-check`, which install nothing), and inviting
-/// others to the area on show or revoking that (`/api/invites`, which changes the team's invites, not the workspace). The
-/// editor's `api()` sends nothing else then; anything else is refused with 403.
+/// others to the area on show or revoking that (`/api/invites`, which changes the team's invites, not the workspace), and
+/// reporting a problem (`/api/report`, which changes nothing here). The editor's `api()` sends nothing else then; anything else
+/// is refused with 403.
 fn read_only_allows(method: &Method, path: &str) -> bool {
     matches!(method, Method::Get | Method::Head)
         || (*method == Method::Post
-            && matches!(path, "/api/view-as" | "/api/check" | "/api/canvas-check" | "/api/invites" | "/api/invites/revoke"))
+            && matches!(path, "/api/view-as" | "/api/check" | "/api/canvas-check" | "/api/invites" | "/api/invites/revoke" | "/api/report"))
 }
 
 /// [`answer`] without the security headers.

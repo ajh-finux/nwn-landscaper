@@ -33,3 +33,9 @@ reply to you unless you leave a way to reach you in the text, such as a Discord 
 
 There's no email for this. Ask on the issue tracker (open a new issue naming the report) or on the Landscaper's Neverwinter
 Vault page, and we will remove it.
+
+## On a team server
+
+On a team server (such as Layonara's Forge) the report doesn't use the page or the service above: the editor sends it through the
+team's own server to the team, with your sign-in name and the versions, area and errors you chose to send. The team that runs the
+server keeps it; ask them what they do with it.

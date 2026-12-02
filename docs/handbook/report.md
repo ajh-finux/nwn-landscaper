@@ -17,7 +17,15 @@ When the editor shows an error in the box over the view, its **Report this** lin
 Read the draft, change or delete anything in it, and press **Send**. The page then links the issue it made, or the earlier issue
 if the same report was sent before.
 
-On a team server, such as Layonara's Forge, the editor doesn't use the public page: report problems to your team there.
+## On a team server
+
+On a team server, such as Layonara's Forge, the editor doesn't use the public page. **Help > Report a problem…** and **Report
+this** open a report box in the editor instead: a title, the three questions to answer, and, under **For the team only**, the
+versions, where the editor runs, the area you have open and the last errors (untick them to leave them out). **Send** gives it to
+the team, and the box then says the report's number and links its page, where you can follow it. Others can read the title and
+what you write; what is under **For the team only** stays with the team.
+
+On a team server that isn't set up for reports, the editor says to report problems to your team in its usual place.
 
 ## From the page
 
