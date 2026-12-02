@@ -14,6 +14,9 @@ Paint the ground with one texture, or with a mix of several in patches, so a mea
 Click a category's heading to fold it away, or use **Collapse all** and **Expand all**. A folded category still shows the
 texture you paint with.
 
+To find a texture, type in **Search textures…** above the categories: part of its name, its category or its pack (`dry gra`,
+`rock`). Only the matches show, from every category, folded or not. Escape empties the box.
+
 ![The Paint tool with the texture library](../assets/handbook/paint.webp)
 
 ## Pick a texture up from the ground
