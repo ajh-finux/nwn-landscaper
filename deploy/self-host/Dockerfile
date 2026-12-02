@@ -4,6 +4,7 @@
 #   --build-arg WEB_REPO=<git url of the editor>  (default plenarius/nwn-landscaper-web)
 #   --build-arg WEB_REF=<the editor's tag or branch>  (default: the editor's release of this engine's version, below)
 #   or put a copy of nwn-landscaper-web in this repository's root (./landscaper-web) and it is used instead of cloning
+#   Finux builds must supply the matching reviewed Finux editor tree or explicit fork/ref, not the upstream editor alone.
 #   --build-arg NWN_NIM=2.3.2                     (the neverwinter.nim release that has nwn_gff)
 #   --build-arg NWN_NIM_SHA256=<sha256>           (its x86_64 Linux zip's, as the release page lists it; change both together)
 
@@ -11,7 +12,7 @@ FROM rust:1-bookworm AS build
 ARG WEB_REPO=https://github.com/plenarius/nwn-landscaper-web.git
 # The editor of the same release as this engine: both repositories are tagged vX.Y.Z together, and this is `v` and the version
 # in Cargo.toml (tests/release.rs fails when they disagree). `main` builds the editor's latest, which may not match.
-ARG WEB_REF=v0.8.5
+ARG WEB_REF=v0.9.0
 ARG NWN_NIM=2.3.2
 ARG NWN_NIM_SHA256=f6c896f2821315acc70d2dffd2b8f86f17aa4fc2a549412864c1eab37aadcb19
 RUN apt-get update && apt-get install -y --no-install-recommends cmake git ca-certificates curl unzip && rm -rf /var/lib/apt/lists/*
