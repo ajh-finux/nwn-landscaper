@@ -24,6 +24,8 @@
 //!   core for an export, half the machine's cores (at least 1) for an import or a check; see [`threads`], [`export_threads`].
 //! - `LANDSCAPER_REVIEW_URL`, `LANDSCAPER_REVIEW_KEY`: the review service a team server gets the module from and publishes
 //!   through (docs/REVIEW-SERVICE.md); see [`review_service`].
+//! - `LANDSCAPER_REPORTS_URL`, `LANDSCAPER_REPORTS_KEY` (and `LANDSCAPER_REPORTS_PAGE`, `LANDSCAPER_ACCOUNT_HEADER`): the team's
+//!   reports hub, which Report a problem sends to on a team server; see [`crate::report`].
 //! - `LANDSCAPER_HAKS` (or `--haks`): the haks the editor's placeables, models, blueprints and textures come from, in the
 //!   module's order, or `module` for the module checkout's own list; see [`haks`]. Default: on a team server the module's hak
 //!   list from the review service, else the list the builder set in the editor (kept in the settings file, see
@@ -590,12 +592,23 @@ impl AuthConfig {
 pub fn setting_problems(get: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
     let set = |k: &str| get(k).filter(|v| !v.trim().is_empty());
     let mut out = Vec::new();
-    for (url, secret) in [(REVIEW_URL, REVIEW_KEY), ("LANDSCAPER_GITEA_URL", "LANDSCAPER_GITEA_TOKEN")] {
+    for (url, secret) in
+        [(REVIEW_URL, REVIEW_KEY), ("LANDSCAPER_GITEA_URL", "LANDSCAPER_GITEA_TOKEN"), (crate::report::URL, crate::report::KEY)]
+    {
         if set(url).is_some() && set(secret).is_none() {
             out.push(format!("{url} is set but {secret} is empty (an env file with `{secret}=${{{secret}}}` left unresolved gives that)"));
         }
     }
-    for k in [REVIEW_URL, REVIEW_KEY, "LANDSCAPER_GITEA_URL", "LANDSCAPER_GITEA_TOKEN", "LANDSCAPER_PROXY_SECRET", SERVICE_KEY] {
+    for k in [
+        REVIEW_URL,
+        REVIEW_KEY,
+        "LANDSCAPER_GITEA_URL",
+        "LANDSCAPER_GITEA_TOKEN",
+        "LANDSCAPER_PROXY_SECRET",
+        SERVICE_KEY,
+        crate::report::URL,
+        crate::report::KEY,
+    ] {
         if get(k).is_some_and(|v| v.trim_start().starts_with("${")) {
             out.push(format!("{k} is an unresolved ${{...}} placeholder, not a value"));
         }
@@ -687,6 +700,8 @@ mod tests {
         let p = setting_problems(&env(&[("LANDSCAPER_REVIEW_URL", "http://r")]));
         assert!(p.len() == 1 && p[0].contains("LANDSCAPER_REVIEW_URL is set but LANDSCAPER_REVIEW_KEY"), "{p:?}");
         assert!(setting_problems(&env(&[("LANDSCAPER_REVIEW_URL", "http://r"), ("LANDSCAPER_REVIEW_KEY", "k")])).is_empty());
+        let p = setting_problems(&env(&[("LANDSCAPER_REPORTS_URL", "http://hub")]));
+        assert!(p.len() == 1 && p[0].contains("LANDSCAPER_REPORTS_URL is set but LANDSCAPER_REPORTS_KEY"), "{p:?}");
     }
 
     #[test]

@@ -54,6 +54,7 @@ mod publish;
 mod quota;
 mod records;
 mod remote;
+mod report;
 mod research;
 mod review;
 mod rtin;
