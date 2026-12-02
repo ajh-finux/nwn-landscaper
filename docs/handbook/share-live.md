@@ -11,8 +11,9 @@ same.
    your sign-in name.
 3. The status bar lists who is in: `Live: Ann (you), Bob`.
 
-Anyone who then opens the area on the same engine joins at once. **Sharing live** again leaves; the last change is saved first,
-and autosave takes over again.
+Anyone who then opens the area on the same engine joins at once. On a team server nobody else can open an area in your
+workspace on their own: invite them ([below](#invite-others-on-a-team-server)), and the button and the status line say so.
+**Sharing live** again leaves; the last change is saved first, and autosave takes over again.
 
 ![Two editors sharing live1: the Sharing live button, and Live: Ann, Bob (you) in the status bar](../assets/handbook/share-live.webp)
 
