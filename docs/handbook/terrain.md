@@ -6,7 +6,7 @@ Shape the ground with the sculpting tools, shape the band of ground round the ar
 
 ## Shape the ground
 
-Pick a tool, set **Brush size** (`[` `]`) and **Strength**, and left-drag over the ground.
+Pick a tool, set **Brush size** (0.5 to 50 m; `[` `]`) and **Strength**, and left-drag over the ground.
 
 - **Raise** (`1`) builds the ground up; **Lower** (`2`) digs it down.
 - **Smooth** (`3`) softens bumps and edges.
