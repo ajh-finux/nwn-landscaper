@@ -6,6 +6,11 @@ All notable changes to the Landscaper engine; the editor's are in
 and the editor, or the files it writes. [nwn-bake](https://github.com/plenarius/nwn-bake) has its own changelog. Changes not
 released yet wait in `changelog.d/`, a file each, until the release puts them in its section.
 
+## 0.10.1
+
+- The desktop app looks for a new release every 4 hours as well as when it starts, so a window left open all day still offers
+  the update. A later check that fails leaves the menu as it was.
+
 ## 0.10.0
 
 - File, Save area file and Open area file… carry an area, with the textures it paints with and your own blueprints and
