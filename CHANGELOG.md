@@ -6,6 +6,14 @@ All notable changes to the Landscaper engine; the editor's are in
 and the editor, or the files it writes. [nwn-bake](https://github.com/plenarius/nwn-bake) has its own changelog. Changes not
 released yet wait in `changelog.d/`, a file each, until the release puts them in its section.
 
+## 0.10.0
+
+- File, Save area file and Open area file… carry an area, with the textures it paints with and your own blueprints and
+  scripts, from the Landscaper on your computer to the Forge, or back. New textures join the team's library under "Brought in",
+  and an admin can take one out. See [Area files](docs/handbook/area-files.md).
+- An export with two tree models whose names start with the same 12 characters (`dag_falltree_01` and `dag_falltree_02`), or one
+  model written in two cases, no longer fails with "lsb_… is added twice": each tree's edge-card picture gets a name of its own.
+
 ## 0.9.0
 
 - **An AI in the session: MCP participants and the session's chat.** A live session has a chat on its event stream
