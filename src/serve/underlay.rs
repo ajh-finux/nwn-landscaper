@@ -128,9 +128,16 @@ pub(super) fn asset_path(dir: &Path, name: &str, layer: Option<&str>) -> Result<
 /// The server never creates symlinks through its underlay API; also refuse existing
 /// links below the captured directory rather than following one into another area.
 pub(super) fn read_shared_picture(dir: &Path, name: &str, layer: Option<&str>) -> Result<(Vec<u8>, &'static str)> {
-    let path = asset_path(dir, name, layer)?;
+    asset_path(dir, name, layer)?;
     let lock = area_lock(&dir.join(format!("{name}.json")));
     let _turn = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    read_picture_locked(dir, name, layer)
+}
+
+/// The same bounded read for a caller that already holds the owning area's
+/// lock (the area-file writer snapshots the area and its picture together).
+pub(super) fn read_picture_locked(dir: &Path, name: &str, layer: Option<&str>) -> Result<(Vec<u8>, &'static str)> {
+    let path = asset_path(dir, name, layer)?;
     let root = std::fs::canonicalize(dir)?;
     let expected = asset_path(&root, name, layer)?;
     anyhow::ensure!(std::fs::canonicalize(&path)? == expected, "reference path is not in its expected location");

@@ -87,6 +87,14 @@ pub enum Command {
         /// header (`<name>.json` in the exports folder)
         area: PathBuf,
     },
+    /// Export an isolated native import under its original area resref
+    ExportNativeImport {
+        area: PathBuf,
+        resref: String,
+        originals: PathBuf,
+        #[arg(long)]
+        profile: PathBuf,
+    },
     /// Check an area file as the editor's Check paths does: a summary and its warnings (the whole report with --json)
     Check {
         /// The area's file: as the editor keeps it (in the data folder's areas/, or File → Download area), or an export's

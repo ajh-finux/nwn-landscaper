@@ -14,6 +14,9 @@ Paint the ground with one texture, or with a mix of several in patches, so a mea
 Click a category's heading to fold it away, or use **Collapse all** and **Expand all**. A folded category still shows the
 texture you paint with.
 
+To find a texture, type in **Search textures…** above the categories: part of its name, its category or its pack (`dry gra`,
+`rock`). Only the matches show, from every category, folded or not. Escape empties the box.
+
 ![The Paint tool with the texture library](../assets/handbook/paint.webp)
 
 ## Pick a texture up from the ground
@@ -46,6 +49,24 @@ The mix brush paints a blend of textures in patches: grass with dry patches and 
 - **Clear** takes every texture out of the mix.
 
 ![The Paint tool painting a mix](../assets/handbook/mix.webp)
+
+## Fill a shape
+
+To paint a whole part of the area at once (a meadow, a rock face, a road's verge), outline it instead of brushing it.
+
+1. In **Paint**, switch the panel from **Brush** to **Fill a shape**.
+2. Click the ground to lay the outline's corners. The outline follows the ground as you draw it.
+3. Click the first corner (it has a small ring) or press Enter. The inside is painted, and the outline goes.
+
+- **Shift-drag** lays a rectangle and fills it when you let go.
+- **Backspace** takes the last corner back; **Escape** drops the outline without painting.
+- With **One texture**, **Softness** fades the paint in from the outline, over that share of the brush's size: at 50% and a
+  brush of 6 m the edge fades in over its outermost 3 m. At 0 the edge is hard.
+- With **Mix**, the shape is painted in the mix's patches, its **Cover** of them, faded in at the edge when **Soft edge** is on.
+- An outline that crosses the area's edge paints the scenery band past it too.
+- A fill is one step: Ctrl+Z takes it back. There is no limit on its size; a large one says so while it paints.
+
+![A shape filled with grey rock](../assets/handbook/shape.webp)
 
 ## Edges in the game
 

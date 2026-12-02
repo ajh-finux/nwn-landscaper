@@ -8,6 +8,7 @@
 //! parameters through one parser (`serve/query.rs`).
 
 pub(crate) mod app;
+mod areafile;
 mod areas;
 mod blueprints;
 mod canvas;
@@ -614,7 +615,7 @@ struct Ask<'a> {
 /// match the same request; anything left is a file of the editor (GET) or refused with 405.
 // Finux's validated host queue is the sole live-editing authority.
 // Do not register upstream session::route or invites::route here.
-const ROUTES: [fn(&mut Ask<'_>) -> Option<Answer>; 15] = [
+const ROUTES: [fn(&mut Ask<'_>) -> Option<Answer>; 16] = [
     team::route,
     canvas::route,
     app::route,
@@ -622,6 +623,7 @@ const ROUTES: [fn(&mut Ask<'_>) -> Option<Answer>; 15] = [
     packs::route,
     skies::route,
     areas::route,
+    areafile::route,
     canvases::route,
     underlay::route,
     export::route,
@@ -709,10 +711,11 @@ fn meta_policy(html: &str) -> Option<String> {
     None
 }
 /// An admin's read-only workspace view permits reads, returning to their own
-/// workspace and non-installing checks. The dormant invite protocol grants no exception.
+/// workspace, non-installing checks, and explicit problem reports as themselves.
+/// The dormant invite protocol grants no exception.
 fn read_only_allows(method: &Method, path: &str) -> bool {
     matches!(method, Method::Get | Method::Head)
-        || (*method == Method::Post && matches!(path, "/api/view-as" | "/api/check" | "/api/canvas-check"))
+        || (*method == Method::Post && matches!(path, "/api/view-as" | "/api/check" | "/api/canvas-check" | "/api/report"))
 }
 
 /// Refuse the imported alternative protocol explicitly rather than falling through
@@ -1106,6 +1109,26 @@ mod tests {
         assert_eq!(meta_policy("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src\u{7}x\">"), None);
         let names: Vec<String> = security_headers(&None).iter().map(|h| h.field.to_string()).collect();
         assert_eq!(names, ["Content-Security-Policy", "X-Content-Type-Options", "X-Frame-Options"]);
+    }
+
+    #[test]
+    fn finux_bundle_and_report_routes_keep_the_existing_gate_and_view_rules() {
+        let g = Gate::new(8765, false, None);
+        let no_api_header = [("Host", "127.0.0.1:8765")];
+        for (method, path) in [(Method::Get, "/api/area-file"), (Method::Post, "/api/area-file"), (Method::Post, "/api/report")] {
+            assert!(ask(&g, &method, path, &no_api_header).is_some());
+            assert_eq!(ask(&g, &method, path, &EDITOR), None);
+        }
+        assert!(read_only_allows(&Method::Get, "/api/area-file"));
+        assert!(!read_only_allows(&Method::Post, "/api/area-file"));
+        assert!(read_only_allows(&Method::Post, "/api/report"));
+        for path in ["/api/session", "/api/session/report", "/api/invites", "/api/invites/revoke"] {
+            assert!(deferred_shared_route(path));
+            assert!(!read_only_allows(&Method::Post, path));
+        }
+        assert!(!deferred_shared_route("/api/canvas/image"));
+        assert!(!deferred_shared_route("/api/area-file"));
+        assert!(!deferred_shared_route("/api/report"));
     }
 
     #[test]

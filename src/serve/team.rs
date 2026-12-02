@@ -7,7 +7,7 @@
 use anyhow::{Context, Result};
 use tiny_http::Method;
 
-use super::{Answer, Ask, fail, json_response, refuse, response_header};
+use super::{Answer, Ask, fail, json_response, read_body, refuse, response_header};
 
 /// Answers the team's routes; `None` for any other request.
 pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
@@ -28,6 +28,9 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
                 "publish": crate::review::active(),
                 "package": crate::review::config().is_none(),
                 "reviewers": crate::config::setting("LANDSCAPER_REVIEWERS").unwrap_or_default(),
+                // (Report a problem sends to the team's reports hub: src/report.rs.)
+                "reports": crate::workspace::team() && crate::report::config().is_some(),
+                "project": crate::config::setting("LANDSCAPER_PROJECT"),
             }),
         ),
         (Method::Get, "/api/users") if me.admin => json_response(
@@ -117,11 +120,45 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
             }
         }
         (Method::Post, "/api/assignments" | "/api/assignments/revoke") => refuse(403, "admins only"),
+        (Method::Post, "/api/report") => report(cx),
         _ => return None,
     })
 }
 
 /// Grants a builder an area (an admin's action).
+/// Report a problem on a team server (src/report.rs): the signed-in builder's report goes to the team's reports hub with the
+/// server's key. An invitee reports as themselves: the editor sends it without `in=`, and with one the invite rules refuse it.
+fn report(cx: &mut Ask<'_>) -> Answer {
+    if !crate::workspace::team() {
+        return refuse(404, "only a team server sends reports: the editor opens the public report page instead");
+    }
+    let Some((url, key)) = crate::report::config() else { return refuse(503, crate::report::NOT_SET_UP) };
+    let body = match read_body(cx.req, crate::report::MAX_BODY) {
+        Ok(b) => b,
+        Err(answer) => return answer,
+    };
+    // (Read only from a header the proxy sets itself: the request came through it, or `identify` would have refused it.)
+    let account = crate::config::setting(crate::report::ACCOUNT_HEADER).and_then(|name| {
+        cx.req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name.trim())).map(|h| h.value.to_string())
+    });
+    let report = match crate::report::hub_report(&body, &cx.me.user, account.as_deref()) {
+        Ok(r) => r,
+        Err(why) => return refuse(400, &why),
+    };
+    let area = report["private_context"]["area_name"].as_str().map(str::to_string);
+    let title = report["title"].as_str().unwrap_or_default().to_string();
+    match crate::report::send(&url, &key, crate::config::setting(crate::report::PAGE).as_deref(), &report) {
+        Ok(sent) => {
+            crate::audit::log("report", area.as_deref(), true, &format!("report #{}: {title}", sent.id));
+            json_response(200, &serde_json::json!({ "id": sent.id, "url": sent.url }))
+        }
+        Err(f) => {
+            crate::audit::log("report", area.as_deref(), false, &format!("{title}: {}", f.why));
+            refuse(f.status, &f.why)
+        }
+    }
+}
+
 fn assign_request(
     by: &str,
     user: Option<String>,

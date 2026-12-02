@@ -6,11 +6,15 @@ Shape the ground with the sculpting tools, shape the band of ground round the ar
 
 ## Shape the ground
 
-Pick a tool, set **Brush size** (`[` `]`) and **Strength**, and left-drag over the ground.
+Pick a tool, set **Brush size** (0.5 to 50 m; `[` `]`) and **Strength**, and left-drag over the ground.
 
 - **Raise** (`1`) builds the ground up; **Lower** (`2`) digs it down.
 - **Smooth** (`3`) softens bumps and edges.
 - **Flatten** (`4`) levels the ground to the height where you first click: drag from a spot at the height you want.
+
+Each tool remembers its own size and strength, so going from Raise to Smooth and back doesn't reset either. They are kept in your
+browser (on the Forge, one set for each person). Under the sliders, **Save…** names the current size and strength as a preset for
+that tool, the list brings one back, and **Delete** removes the chosen one.
 
 Keep **Walkable** (`W`, in the top bar) on while you work. Red ground is too steep for creatures; the export uses the same rule,
 so what is red in the editor is closed to them in the game.

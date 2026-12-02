@@ -322,10 +322,17 @@ pub(super) fn cards(a: &Atlas, top: bool) -> Vec<([f32; 3], [f32; 3], [f32; 2])>
     out
 }
 
-/// The atlas's resref for model `model`: the same in every area, so areas of one module share it.
+/// The atlas's resref for model `model`: the same in every area, so areas of one module share it. A name too long for the 16
+/// characters keeps its first 7 and adds 5 of a hash of the whole: cut to 12 alone, `dag_falltree01` and `dag_falltree02` were
+/// one file, added twice to the hak.
 pub(super) fn atlas_name(model: &str) -> String {
-    let m: String = model.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(12).collect();
-    format!("lsb_{m}")
+    let m: String = model.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').map(|c| c.to_ascii_lowercase()).collect();
+    if m.len() <= 12 {
+        return format!("lsb_{m}");
+    }
+    // (FNV-1a: stable across Rust versions, so a module's areas keep one name)
+    let h = m.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("lsb_{}{:05x}", &m[..7], h & 0xf_ffff)
 }
 
 /// Whether a baked object of model `model` is a tree that may become a card.
@@ -377,5 +384,15 @@ mod tests {
         }
         assert!(is_tree("tnp_tree_t21") && !is_tree("plc_a01"));
         assert!(atlas_name("tnp_tree_t21").len() <= 16);
+    }
+
+    #[test]
+    fn long_tree_names_that_start_alike_get_atlases_of_their_own() {
+        let (a, b) = (atlas_name("dag_falltree01"), atlas_name("dag_falltree02"));
+        assert_ne!(a, b);
+        assert!(a.len() <= 16 && b.len() <= 16, "{a} {b}");
+        assert_eq!(atlas_name("DAG_FallTree01"), a);
+        assert_eq!(atlas_name("dag_falltree01"), a, "the same in every area");
+        assert_eq!(atlas_name("tnp_tree_t21"), "lsb_tnp_tree_t21");
     }
 }

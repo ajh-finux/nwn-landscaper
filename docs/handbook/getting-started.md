@@ -58,8 +58,9 @@ before and cost nothing in the area's hak. Only the tiles you change are built a
 game](export.md#an-imported-areas-tiles)). A file in your areas folder that can't be opened (a name longer than 9
 characters, a `name` that isn't its file's name, or broken JSON) is listed greyed below your areas, with the reason.
 
-The engine saves each change a moment after you make it. There is no Save button; **File > Save version** keeps a named copy in
-a team's history.
+The engine saves each change a moment after you make it, and the File menu says so at its top. There is no Save button: Ctrl+S
+(⌘S on a Mac) saves at once and says that too. On a team server, **File > Save version** keeps a named copy in the team's
+history.
 
 ## Move around
 

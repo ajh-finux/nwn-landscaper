@@ -415,7 +415,12 @@ fn load_import(name: &str) -> Result<Texture> {
 /// An 8-bit RGB(A) PNG, rows bottom first (its alpha kept).
 pub fn read_png(path: &Path) -> Result<Rgba> {
     let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut decoder = png::Decoder::new(file);
+    decode_png(std::io::BufReader::new(file), &path.display().to_string())
+}
+
+/// [`read_png`] of a PNG's bytes from `source`; `label` names it in errors.
+pub fn decode_png(source: impl std::io::Read, label: &str) -> Result<Rgba> {
+    let mut decoder = png::Decoder::new(source);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info()?;
     let mut buf = vec![0; reader.output_buffer_size()];
@@ -425,7 +430,7 @@ pub fn read_png(path: &Path) -> Result<Rgba> {
         png::ColorType::Rgba => 4,
         png::ColorType::Grayscale => 1,
         png::ColorType::GrayscaleAlpha => 2,
-        other => bail!("{}: unsupported PNG colour type {other:?}", path.display()),
+        other => bail!("{label}: unsupported PNG colour type {other:?}"),
     };
     let (w, h) = (info.width as usize, info.height as usize);
     let mut image = Rgba::new(info.width, info.height);

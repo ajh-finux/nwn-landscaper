@@ -1,0 +1,41 @@
+name: Bug report
+description: Something in the Landscaper that goes wrong, or doesn't do what you expected
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Without a GitHub account, use the editor's **Help > Report a problem…** or the [report page](https://landscaper.layonara.com/report/) instead. Issues are public: leave out anything private.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The version beside the editor's title (click it to see the engine's and the editor's).
+      placeholder: "0.9.0"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Where it runs
+      placeholder: "Windows desktop app / browser demo / program alone, Firefox on Linux / a team server"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: Paste any error the editor showed.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: What you did, step by step, so we can do the same.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: In the desktop app, Help > Open the log opens `landscaper.log`; paste the part around the problem, or drag the file here. With `landscaper serve`, what the command printed.
+      render: text

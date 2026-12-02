@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 
 mod ambience;
+mod areafile;
 mod assignments;
 mod atmosphere;
 mod atomic;
@@ -40,6 +41,7 @@ mod keep;
 mod marker;
 mod mincut;
 mod models;
+mod native_import_export;
 mod newbp;
 mod newscript;
 mod objects;
@@ -53,6 +55,7 @@ mod publish;
 mod quota;
 mod records;
 mod remote;
+mod report;
 mod research;
 mod review;
 mod rtin;
@@ -313,6 +316,7 @@ fn run(cli: cli::Cli) -> Result<()> {
             let report = serve::canvas_export(&name, &pieces, check)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
+        C::ExportNativeImport { area, resref, originals, profile } => native_import_export::run(&area, &resref, &originals, &profile)?,
         C::Export { area } => match editor_file(&area)? {
             Some(saved) => {
                 serve::export_saved(&saved, false)?;

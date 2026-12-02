@@ -12,7 +12,10 @@ but Place, Scatter and Things still show it, and the area and its export keep it
 
 1. Click models in the panel to add them to the mix; click one again to take it out.
 2. Set **Density**, and the **Smallest** and **Largest** size.
-3. Drag over the ground to scatter. Shift-drag erases.
+3. With two models or more, the list under the sliders gives each a **share**: how often it is picked against the others. 5 for
+   willows and 20 for birches makes one willow in five; the percentage beside each says what it comes to. A share of 0 leaves
+   the model out without taking it from the mix, and × takes it out.
+4. Drag over the ground to scatter. Shift-drag erases.
 
 - **Blocks walking:** creatures walk round what you scatter.
 - **Not on steep ground or water:** keeps trees off cliffs and out of lakes.

@@ -149,7 +149,7 @@ pub fn validate(m: &Manifest) -> Result<()> {
 }
 
 /// The width and height a PNG says it is, before its pixels are read (a picture that says it is huge is refused unread).
-fn png_size(path: &Path) -> Result<(u32, u32)> {
+pub(super) fn png_size(path: &Path) -> Result<(u32, u32)> {
     let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path)?));
     let reader =
         decoder.read_info().with_context(|| format!("{}: not a PNG", path.file_name().map_or_default(|n| n.display().to_string())))?;
@@ -406,7 +406,7 @@ pub fn areas_using(ids: &[String]) -> Vec<String> {
 /// copy carries its materials as base64, an export's header names its `.materials` file beside it; without materials that read,
 /// every entry of the palette counts. (The editor's palette only grows: a texture painted over stays in it.) A blend layer's
 /// second textures (`blend`, the same way) count where their weight isn't 0.
-fn painted_ids(dir: &Path, palette: &[Value], materials: Option<&str>, blend: Option<&str>) -> Vec<String> {
+pub(super) fn painted_ids(dir: &Path, palette: &[Value], materials: Option<&str>, blend: Option<&str>) -> Vec<String> {
     use base64::Engine;
     let names: Vec<&str> = palette.iter().map(|p| p.as_str().unwrap_or("")).collect();
     let read = |m: &str, ext: &str| {

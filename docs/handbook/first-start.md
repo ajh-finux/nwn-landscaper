@@ -37,12 +37,13 @@ If the engine stops, the page says why and where the log is.
 
 ## The Help menu
 
-The editor in the app has a **Help** menu:
+The editor has a **Help** menu:
 
 - **Handbook:** these pages, in your browser.
-- **Open the data folder:** your areas, workspaces, texture library and exports, in your file manager.
-- **Open the log:** what the engine wrote in this start, `landscaper.log` in the data folder. The start before is kept beside it
-  as `landscaper.previous.log`. Send both when you report a problem.
+- **Report a problem…:** the [report page](report.md), with a draft of what went wrong.
+- **Open the data folder** (in the app): your areas, workspaces, texture library and exports, in your file manager.
+- **Open the log** (in the app): what the engine wrote in this start, `landscaper.log` in the data folder. The start before is
+  kept beside it as `landscaper.previous.log`. Paste the part around a problem into your report.
 
 Links to other sites open in your browser, not in the app's window.
 

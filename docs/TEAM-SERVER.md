@@ -249,12 +249,44 @@ next to their areas: `workspaces/<user>/canvases/<name>/`, a header (`canvas.jso
   together as one `publish-module` request, under the same assignment checks; Publish sends the pieces changed since the last
   publish unless others are named. The editor's Publish dialog for a canvas offers all three.
 
+## Area files
+
+An *area file* (`<name>.lsarea`) carries one area from the Landscaper on a builder's own computer to a team server, or the other
+way, with what the area needs to open there. File, Save area file makes it (`GET /api/area-file?name=`); File, Open area file
+opens it (`POST /api/area-file?[as=][&replace=1]`, also a plain area JSON, as the browser's Download area saves). It is a zip of
+`manifest.json`, `area.json` (as the editor saves it), `textures/<id>.png`, the underlay picture, and the builder's own blueprints,
+conversations and scripts the area names (`src/areafile.rs`).
+
+- **Opening checks what the routes that make the same things one by one check,** all before anything is written: the name
+  (1 to 9 lower case letters, digits or `_`; a name taken is 409 with a free one to offer, and `replace=1` takes it), the name of
+  an existing area of the module (403, as for a new area), the assignment of every existing area of the module the area was
+  imported from (403 without it), the workspace's quota (413), and a live session on the area (409). A file larger than
+  128 MB, unpacking to more than 192 MB, or holding a name outside the list above is refused (400) and writes nothing; no name in a
+  file is ever made into a path as it is.
+- **Imports don't travel.** An import's original and pictures are 40 to 700 MB: the file names each import and the area it came
+  from, and the opening Landscaper imports that area again, with the assignment a builder needs for it. One that can't (the file
+  it came from was the builder's upload, or the module hasn't the area) is said in the notes, and the ground painted from it is
+  missing until it is imported again.
+- **Textures travel, but the starter set's.** A texture the library has with the same id and picture is used as it is. Any other is
+  added to the *team's* library in the palette group "Brought in", never over an existing id (it gets a new one, and the area is
+  painted with that). The library is the whole team's, so a brought texture records who brought it and with which area, is logged
+  (`texture_brought`), and an admin takes it out again, one at a time, in Get more textures (`POST
+  /api/textures/brought/remove?id=`), refused while an area paints with it.
+- **The builder's own blueprints, conversations and scripts** are added where the workspace has none of that name and neither the
+  module nor the game has one; the workspace's own stay as they are, and what isn't added is listed in the answer's `notes`. On a
+  team server only an admin writes scripts.
+- **Saving a file takes the area off the server,** so it is refused as an export is when an assignment it needs has ended.
+- **An invitee** reaches neither route in someone else's workspace, and an admin's read-only view of another workspace refuses
+  the open.
+- **The activity log** records `area_file_save` and `area_file_open`, each with what it carried or brought.
+
 ## Audit log, hidden mark, notices
 
 - **Audit log:** one JSON line per event in `audit/<year>-<month>.jsonl`: when, who, the client address (the last
   `X-Forwarded-For` entry), what, which area, allowed or refused, and a few words. It records searches, imports, exports,
   assignments, packages and publishes, an admin viewing a workspace, invites (`invite`, `uninvite`), joins of a live session
-  (`join`), refusals, and an invitee's refused requests (`shared`, once a minute per user, owner and route). Admins read it
+  (`join`), problem reports (`report`, with the report's number and title), refusals, and an invitee's refused requests
+  (`shared`, once a minute per user, owner and route). Admins read it
   with `GET /api/audit` and the **Activity** button. A request without the proxy secret is logged with the address it
   connected from and no user: its `X-Forwarded-For` and user header are its sender's choice. Refusals are logged once a minute
   per address, for at most 1,024 addresses a minute.
@@ -268,6 +300,29 @@ next to their areas: `workspaces/<user>/canvases/<name>/`, a header (`canvas.jso
 - **Notices:** with `LANDSCAPER_DISCORD_WEBHOOK` set, a message is posted when a builder imports an existing area, tries one that
   isn't theirs, or hits the search limit: at most one of each kind per person every ten minutes, the rest only in the activity
   log. A failed post never fails the request, and its log line never holds the webhook's address (that is its token).
+
+## Reports
+
+With `LANDSCAPER_REPORTS_URL` and `LANDSCAPER_REPORTS_KEY` set, the editor's **Help > Report a problem…** and **Report this**
+send a report to the team's reports hub instead of opening the public report page; without them they say to report to the team.
+
+- `POST /api/report` takes `{ title, text, context: { editor, platform, browser, area_name, errors } }` from a signed-in user
+  (an invitee too: the editor sends it without `in=`, as their own) and answers `{ id, url }`, or an error the editor shows: 503
+  without the two settings, 400 for a report without a title, 502 when the hub is down or refuses (its own words for a 4xx), and
+  429 when the hub says the reporter sent too many. It is allowed in an admin's read-only view of a workspace: it changes none.
+- The engine sends `POST $LANDSCAPER_REPORTS_URL/api/v1/reports` with `Authorization: Bearer $LANDSCAPER_REPORTS_KEY`, as
+  `{ type: "bug", area: "landscaper", title, text, source: "forge", reporter_account, private_context }`, and waits 15 s at most.
+  The address is the setting's alone: nothing the page sends goes into it. The page never sees the key.
+- Every field is capped (title 200 characters, text 8,000, each context field 120, 10 errors of 300, the body 64 KB) and has its
+  control characters taken out. The engine's version in the context is its own, not the page's; the context also names the user
+  (`user`). The hub keeps the context for the team.
+- `reporter_account`: with `LANDSCAPER_ACCOUNT_HEADER` set (for Authentik, `X-authentik-uid`, the same id as the `sub` its sign-in
+  gives a website), the value of that header, so the report is the user's own on the hub's site. Set it only when the proxy always
+  sets that header itself: a forward-auth proxy passes on the headers it doesn't set, so a builder could otherwise send another
+  person's id. Unset, a report has no account and the team knows the reporter by `user`.
+- `LANDSCAPER_REPORTS_PAGE` (optional): the page of a report, `{id}` for its number (for example
+  `https://www.example.org/feedback/{id}`); the editor links it after sending.
+- Each report is an audit log line (`report`).
 
 ## Modules, blueprints and scripts
 

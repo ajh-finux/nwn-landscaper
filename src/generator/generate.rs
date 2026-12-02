@@ -629,6 +629,7 @@ fn build(out_dir: &std::path::Path, test: Option<&str>) -> Result<()> {
         return Ok(());
     }
     let area = add_area_of(&mut m, game, &spec, &tileset, &mut rng)?;
+    let area = crate::native_import_export::bind_generated_area(&mut m, area)?;
     let are_key = ResKey { resref: area, restype: ResType::ARE };
     // WalkLayers' configuration, named after the area (stack.rs), in the hak and beside the export.
     if let Some(l) = &layers {

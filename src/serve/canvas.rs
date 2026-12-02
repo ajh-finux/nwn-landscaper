@@ -348,6 +348,28 @@ fn shared_image_reply_with(
     }
 }
 
+/// Opening a portable bundle can install several imports before it saves its
+/// target. Do not race that multi-step operation with the personal live host,
+/// including a frozen session that still owns its map. Hold the existing
+/// authority lock through the open only when there is no session to interrupt.
+/// Team workspaces never participate in the personal live protocol.
+pub(super) fn with_area_file_open<T>(open: impl FnOnce() -> T) -> std::result::Result<T, Answer> {
+    if crate::workspace::team() {
+        return Ok(open());
+    }
+    with_area_file_open_in(&LIVE, open)
+}
+
+fn with_area_file_open_in<T>(live: &Mutex<Option<Session>>, open: impl FnOnce() -> T) -> std::result::Result<T, Answer> {
+    let guard = live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.is_some() {
+        return Err(refuse(409, "end the shared canvas session before opening an area file"));
+    }
+    let result = open();
+    drop(guard);
+    Ok(result)
+}
+
 pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
     // The upstream persistent canvas API uses hyphenated routes and /api/canvas?name=.
     // The live session API uses slash routes and /api/canvas?session=. Never consume the other API's body.
@@ -542,6 +564,24 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bundle_open_cannot_write_during_a_live_or_frozen_session() {
+        let live = Mutex::new(Some(session()));
+        let mut ran = false;
+        let denied = with_area_file_open_in(&live, || ran = true);
+        assert_eq!(denied.err().unwrap().status_code().0, 409);
+        assert!(!ran);
+        *live.lock().unwrap() = None;
+        assert!(
+            with_area_file_open_in(&live, || {
+                assert!(live.try_lock().is_err(), "starting a live session must wait for the bundle open");
+                ran = true;
+            })
+            .is_ok()
+        );
+        assert!(ran);
+    }
+
     fn session() -> Session {
         create(json!({"snapshot":{"name":"test"},"name":"host"})).unwrap().0
     }
