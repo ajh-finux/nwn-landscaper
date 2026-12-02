@@ -20,9 +20,9 @@ If it says it can't mount itself (no FUSE on the system), start it with `APPIMAG
 and runs from there.
 
 The AppImage updates itself. When a new release is out, a dot shows beside the version next to the title, and its menu offers
-**Update to X.Y.Z** with what is new. Click it and say yes: the app downloads the new AppImage, checks its signature, puts it in
-place of the old file (same name, same folder, so keep it in a folder you can write to) and starts again. An AppImage of 0.7.3
-or before doesn't look for updates: download the new one yourself once.
+**Update to X.Y.Z** with what is new (it looks when it starts and every 4 hours). Click it and say yes: the app downloads the
+new AppImage, checks its signature, puts it in place of the old file (same name, same folder, so keep it in a folder you can
+write to) and starts again. An AppImage of 0.7.3 or before doesn't look for updates: download the new one yourself once.
 
 ## The .deb
 

@@ -1,14 +1,15 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 plenarius
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The app's updates (docs/DESIGN-desktop-app.md, question 6). At start the app reads `latest.json` on the newest published
-//! release (`plugins.updater` in tauri.conf.json); when it names a newer version, the editor's version menu offers it
+//! The app's updates (docs/DESIGN-desktop-app.md, question 6). At start, and every few hours after ([`RECHECK`]), the app reads
+//! `latest.json` on the newest published release (`plugins.updater` in tauri.conf.json); when it names a newer version, the editor's version menu offers it
 //! (`GET /api/app/update`). On the person's yes (`POST /api/app/update`) the app downloads it, checks its signature against the
 //! public key built into the app, installs it and starts again: the NSIS installer on Windows (which starts the app itself), the
 //! `.app` on macOS, the AppImage on Linux. A `.deb`, or a program outside an installer, can't replace itself: the menu says to
 //! download the new one instead.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use tauri::Manager;
@@ -40,6 +41,9 @@ pub enum How {
     /// A program built or unpacked outside an installer: from the release page.
     Download,
 }
+
+/// How long between checks: a window left open all day still hears of a release.
+pub const RECHECK: Duration = Duration::from_secs(4 * 60 * 60);
 
 pub struct Updates {
     state: Mutex<State>,
@@ -79,34 +83,93 @@ fn how(handle: &tauri::AppHandle) -> How {
     }
 }
 
-/// Reads `latest.json` (on Tauri's async runtime) and keeps what it offers. A failure is logged, and the menu offers nothing.
+/// Reads `latest.json` (on Tauri's async runtime) now and every [`RECHECK`] after, and keeps what it offers. A failure is logged;
+/// the first leaves the menu offering nothing, a later one leaves it as it was.
 pub fn check(handle: tauri::AppHandle, updates: Arc<Updates>) {
-    tauri::async_runtime::spawn(async move {
-        let found = match handle.updater() {
-            Ok(updater) => updater.check().await,
-            Err(e) => Err(e),
-        };
-        match found {
-            Ok(Some(update)) => {
-                println!("update: {} is out (this is {})", update.version, update.current_version);
-                updates.set(State::Available {
-                    version: update.version.clone(),
-                    notes: update.body.clone().filter(|n| !n.trim().is_empty()),
-                    how: how(&handle),
-                    error: None,
-                });
-                *updates.offered.lock().unwrap_or_else(PoisonError::into_inner) = Some(update);
-            }
-            Ok(None) => {
-                println!("update: this is the newest version");
-                updates.set(State::None);
-            }
-            Err(e) => {
-                println!("update: couldn't check for a newer version: {e}");
-                updates.set(State::None);
-            }
+    // (A thread of its own: it sleeps between checks, and the app has no timer on Tauri's runtime.)
+    std::thread::spawn(move || {
+        loop {
+            tauri::async_runtime::block_on(check_once(&handle, &updates));
+            std::thread::sleep(RECHECK);
         }
     });
+}
+
+async fn check_once(handle: &tauri::AppHandle, updates: &Updates) {
+    let found = match handle.updater() {
+        Ok(updater) => updater.check().await,
+        Err(e) => Err(e),
+    };
+    let found = match found {
+        Ok(Some(update)) => Found::Newer(Box::new(update)),
+        Ok(None) => Found::Newest,
+        Err(e) => Found::Failed(e.to_string()),
+    };
+    let mut state = updates.state.lock().unwrap_or_else(PoisonError::into_inner);
+    match after(&state, &found) {
+        Next::Keep => {
+            if let Found::Failed(e) = &found {
+                println!("update: couldn't check for a newer version again: {e}");
+            }
+        }
+        Next::Offer => {
+            let Found::Newer(update) = found else { return };
+            println!("update: {} is out (this is {})", update.version, update.current_version);
+            *state = State::Available {
+                version: update.version.clone(),
+                notes: update.body.clone().filter(|n| !n.trim().is_empty()),
+                how: how(handle),
+                error: None,
+            };
+            *updates.offered.lock().unwrap_or_else(PoisonError::into_inner) = Some(*update);
+        }
+        Next::Nothing => {
+            match &found {
+                Found::Failed(e) => println!("update: couldn't check for a newer version: {e}"),
+                _ => println!("update: this is the newest version"),
+            }
+            *state = State::None;
+        }
+    }
+}
+
+/// What a check found.
+enum Found {
+    Newer(Box<Update>),
+    Newest,
+    Failed(String),
+}
+
+impl Found {
+    fn version(&self) -> Option<&str> {
+        match self {
+            Found::Newer(u) => Some(&u.version),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// Leave the menu as it is.
+    Keep,
+    /// Offer what was found.
+    Offer,
+    /// Offer nothing.
+    Nothing,
+}
+
+/// What a check does to the menu. An install under way is never touched; an offer stays (with any error from trying it) until a
+/// still newer version is out, and a check that fails after the first leaves the menu as it was.
+fn after(state: &State, found: &Found) -> Next {
+    match (state, found) {
+        (State::Installing { .. }, _) => Next::Keep,
+        (State::Available { version, .. }, Found::Newer(_)) if Some(version.as_str()) == found.version() => Next::Keep,
+        (_, Found::Newer(_)) => Next::Offer,
+        (State::Checking, _) => Next::Nothing,
+        (_, Found::Failed(_)) | (State::Available { .. }, Found::Newest) => Next::Keep,
+        (_, Found::Newest) => Next::Nothing,
+    }
 }
 
 /// Downloads the offered update, checks its signature, installs it and starts the app again. Err when there is nothing this copy
@@ -160,7 +223,7 @@ pub fn install(handle: &tauri::AppHandle, updates: &Arc<Updates>) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
-    use super::{How, State};
+    use super::{Found, How, Next, State, after};
 
     #[test]
     fn the_menu_reads_the_state_by_its_name() {
@@ -171,5 +234,19 @@ mod tests {
         assert_eq!(offered["version"], "0.8.0");
         assert_eq!(offered["how"], "deb");
         assert_eq!(v(State::Installing { version: "0.8.0".into(), done: 5, total: Some(10) })["done"], 5);
+    }
+
+    #[test]
+    fn a_later_check_keeps_an_install_an_offer_and_a_failure_quiet() {
+        let offered = State::Available { version: "0.10.0".into(), notes: None, how: How::Install, error: Some("x".into()) };
+        let installing = State::Installing { version: "0.10.0".into(), done: 0, total: None };
+        let failed = Found::Failed("offline".into());
+        assert_eq!(after(&State::Checking, &failed), Next::Nothing);
+        assert_eq!(after(&State::Checking, &Found::Newest), Next::Nothing);
+        assert_eq!(after(&State::None, &failed), Next::Keep);
+        assert_eq!(after(&offered, &failed), Next::Keep);
+        assert_eq!(after(&offered, &Found::Newest), Next::Keep);
+        assert_eq!(after(&installing, &failed), Next::Keep);
+        assert_eq!(after(&installing, &Found::Newest), Next::Keep);
     }
 }
