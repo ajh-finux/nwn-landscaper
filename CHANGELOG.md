@@ -6,6 +6,16 @@ All notable changes to the Landscaper engine; the editor's are in
 and the editor, or the files it writes. [nwn-bake](https://github.com/plenarius/nwn-bake) has its own changelog. Changes not
 released yet wait in `changelog.d/`, a file each, until the release puts them in its section.
 
+## 0.10.2
+
+- **Report a problem on a team server** goes to the team: with `LANDSCAPER_REPORTS_URL` and `LANDSCAPER_REPORTS_KEY` set, the
+  engine's new `POST /api/report` sends the editor's report to the team's reports hub, the hub's key kept on the server, and
+  answers its number and page. [TEAM-SERVER.md](docs/TEAM-SERVER.md#reports) says what it sends;
+  [Report a problem](docs/handbook/report.md#on-a-team-server) how to use it.
+- **Report a problem** without an account: the handbook's new [report page](docs/report.md) files a report as a public issue
+  here, and the editor's **Help > Report a problem…** opens it with a draft of the versions and the last errors.
+  [PRIVACY.md](PRIVACY.md) says what it sends and keeps; [Report a problem](docs/handbook/report.md) says how.
+
 ## 0.10.1
 
 - The desktop app looks for a new release every 4 hours as well as when it starts, so a window left open all day still offers
