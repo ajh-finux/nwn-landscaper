@@ -30,14 +30,14 @@ images:
   - [docs/assets/vault/ui-8-picker.webp, "File, Open a showcase"]
   # Showcase stills (docs/assets/showcase), converted to JPEG on upload: the Vault takes no WebP. Each caption ends with its
   # size line from index.json (scripts/measure-showcase.mjs): change them together.
-  - [docs/assets/showcase/lake-valley-camp-night.webp, "A lake valley at nightfall: 16 × 16 tiles (160 × 160 m) · 46 MB hak · 292 baked objects"]
-  - [docs/assets/showcase/canyon-glide.webp, "A canyon in golden light: 16 × 12 tiles (160 × 120 m) · 27 MB hak · 125 baked objects"]
+  - [docs/assets/showcase/lake-valley-camp-night.webp, "A lake valley at nightfall: 16 × 16 tiles (160 × 160 m) · 22 MB hak · 292 baked objects"]
+  - [docs/assets/showcase/canyon-glide.webp, "A canyon in golden light: 16 × 12 tiles (160 × 120 m) · 20 MB hak · 125 baked objects"]
   - [docs/assets/showcase/snowy-pass-cliffs.webp, "A snowy mountain pass at dawn: 16 × 14 tiles (160 × 140 m) · 27 MB hak · 117 baked objects"]
-  - [docs/assets/showcase/forest-stream.webp, "A forest stream: 16 × 16 tiles (160 × 160 m) · 259 MB hak · 4,896 baked objects"]
-  - [docs/assets/showcase/swamp-channel.webp, "A gloomy swamp: 16 × 16 tiles (160 × 160 m) · 305 MB hak · 4,766 baked objects"]
+  - [docs/assets/showcase/forest-stream.webp, "A forest stream: 16 × 16 tiles (160 × 160 m) · 180 MB hak · 4,896 baked objects"]
+  - [docs/assets/showcase/swamp-channel.webp, "A gloomy swamp: 16 × 16 tiles (160 × 160 m) · 289 MB hak · 4,766 baked objects"]
   - [docs/assets/showcase/dunes-sunset.webp, "A dune desert at sunset: 16 × 16 tiles (160 × 160 m) · 20 MB hak · 100 baked objects"]
   - [docs/assets/showcase/cave-ramp-brazier.webp, "A cave descent: 12 × 10 tiles (120 × 100 m) · 18 MB hak · 240 baked objects"]
-  - [docs/assets/showcase/plains-crest.webp, "Rolling grassland: 16 × 16 tiles (160 × 160 m) · 22 MB hak · 334 baked objects"]
+  - [docs/assets/showcase/plains-crest.webp, "Rolling grassland: 16 × 16 tiles (160 × 160 m) · 18 MB hak · 334 baked objects"]
 related:
   # The Vault page's Related projects, in order: our other tools.
   - ["NWN Bake", "https://neverwintervault.org/project/nwnee/other/tool/nwn-bake"]
