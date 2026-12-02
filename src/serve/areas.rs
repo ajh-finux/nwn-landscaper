@@ -105,7 +105,7 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
 
 /// The 409 that refuses a save or delete of area `name` while a live session edits it (`serve/session.rs`): it saves through
 /// the session, and a save past it would lose the session's changes, or they it.
-fn live(name: &str) -> Answer {
+pub(super) fn live(name: &str) -> Answer {
     json_response(
         409,
         &serde_json::json!({ "error": format!("{name} is being edited live: join its live session (Share live) to change it"), "live": true }),

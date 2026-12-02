@@ -244,6 +244,37 @@ next to their areas: `workspaces/<user>/canvases/<name>/`, a header (`canvas.jso
   together as one `publish-module` request, under the same assignment checks; Publish sends the pieces changed since the last
   publish unless others are named. The editor's Publish dialog for a canvas offers all three.
 
+## Area files
+
+An *area file* (`<name>.lsarea`) carries one area from the Landscaper on a builder's own computer to a team server, or the other
+way, with what the area needs to open there. File, Save area file makes it (`GET /api/area-file?name=`); File, Open area file
+opens it (`POST /api/area-file?[as=][&replace=1]`, also a plain area JSON, as the browser's Download area saves). It is a zip of
+`manifest.json`, `area.json` (as the editor saves it), `textures/<id>.png`, the underlay picture, and the builder's own blueprints,
+conversations and scripts the area names (`src/areafile.rs`).
+
+- **Opening checks what the routes that make the same things one by one check,** all before anything is written: the name
+  (1 to 9 lower case letters, digits or `_`; a name taken is 409 with a free one to offer, and `replace=1` takes it), the name of
+  an existing area of the module (403, as for a new area), the assignment of every existing area of the module the area was
+  imported from (403 without it), the workspace's quota (413), and a live session on the area (409). A file larger than
+  128 MB, unpacking to more than 192 MB, or holding a name outside the list above is refused (400) and writes nothing; no name in a
+  file is ever made into a path as it is.
+- **Imports don't travel.** An import's original and pictures are 40 to 700 MB: the file names each import and the area it came
+  from, and the opening Landscaper imports that area again, with the assignment a builder needs for it. One that can't (the file
+  it came from was the builder's upload, or the module hasn't the area) is said in the notes, and the ground painted from it is
+  missing until it is imported again.
+- **Textures travel, but the starter set's.** A texture the library has with the same id and picture is used as it is. Any other is
+  added to the *team's* library in the palette group "Brought in", never over an existing id (it gets a new one, and the area is
+  painted with that). The library is the whole team's, so a brought texture records who brought it and with which area, is logged
+  (`texture_brought`), and an admin takes it out again, one at a time, in Get more textures (`POST
+  /api/textures/brought/remove?id=`), refused while an area paints with it.
+- **The builder's own blueprints, conversations and scripts** are added where the workspace has none of that name and neither the
+  module nor the game has one; the workspace's own stay as they are, and what isn't added is listed in the answer's `notes`. On a
+  team server only an admin writes scripts.
+- **Saving a file takes the area off the server,** so it is refused as an export is when an assignment it needs has ended.
+- **An invitee** reaches neither route in someone else's workspace, and an admin's read-only view of another workspace refuses
+  the open.
+- **The activity log** records `area_file_save` and `area_file_open`, each with what it carried or brought.
+
 ## Audit log, hidden mark, notices
 
 - **Audit log:** one JSON line per event in `audit/<year>-<month>.jsonl`: when, who, the client address (the last

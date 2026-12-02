@@ -180,7 +180,12 @@ pub(super) fn route(cx: &mut Ask<'_>) -> Option<Answer> {
 /// Imports an NWN area (one `import::sources` lists) as a new landscaper area. Never over an area that exists (a working
 /// copy, an export or an import): an import starts a new one. (Over a working copy alone, the editor would open the working
 /// copy, and its next export would run as the import's first, taking in the import's objects.)
-fn import_request(area: Option<String>, source: Option<String>, name: String, upload: Option<String>) -> Result<serde_json::Value> {
+pub(super) fn import_request(
+    area: Option<String>,
+    source: Option<String>,
+    name: String,
+    upload: Option<String>,
+) -> Result<serde_json::Value> {
     anyhow::ensure!(area_name_ok(&name), "the name must be 1-9 letters, digits or _ (it prefixes every resref)");
     let dir = exports_dir();
     if area_exists(&name) {
