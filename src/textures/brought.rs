@@ -374,7 +374,9 @@ mod tests {
     fn png_of(colour: [u8; 3], side: u32) -> Vec<u8> {
         let img =
             paint::picture(side, side, |_, _| [f32::from(colour[0]) / 255.0, f32::from(colour[1]) / 255.0, f32::from(colour[2]) / 255.0]);
-        let dir = scratch("png");
+        // (a folder of its own each time: tests run at once, and one would read another's picture)
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = scratch(&format!("png{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let p = dir.join("p.png");
         paint::write_png(&p, &img).unwrap();
         std::fs::read(&p).unwrap()
