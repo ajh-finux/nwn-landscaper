@@ -48,6 +48,7 @@ extra_css:
 
 extra_javascript:
   - javascripts/showcase.js
+  - javascripts/report.js
 
 plugins:
   - search
@@ -95,6 +96,7 @@ nav:
           - The first start and Help: handbook/first-start.md
           - The program alone: handbook/program-alone.md
           - Try it in your browser: handbook/try.md
+          - Report a problem: handbook/report.md
       - Terrain: handbook/terrain.md
       - Paint and the mix brush: handbook/paint.md
       - Caves and interiors: handbook/caves.md
@@ -112,6 +114,7 @@ nav:
       - An AI in the session: handbook/mcp.md
       - The whole path: BUILDER-WORKFLOW.md
   - Showcase: showcase.md
+  - Report a problem: report.md
   - Running it:
       - On your machine or a server: SELF-HOSTING.md
       - Configuration: CONFIGURATION.md

@@ -7,6 +7,8 @@
 - With SITE_BEACON_TOKEN set (the published site's build), each page carries Cloudflare Web Analytics' beacon.
 - The showcase page's `<!-- showcase -->` marker becomes a gallery of cards drawn from docs/assets/showcase/index.json (the
   editor's File, Open a showcase reads the same list).
+- The report page's `<!-- report-form -->` marker becomes its form (REPORT_FORM; docs/javascripts/report.js sends it), as
+  markdownlint allows no form in the Markdown.
 """
 
 import html
@@ -18,6 +20,37 @@ import urllib.parse
 LINK = re.compile(r"\]\((?!https?:|mailto:|#)([^)\s]+)\)")
 VIDEO = (".mp4", ".webm", ".mov")
 SHOWCASE = "assets/showcase"
+
+# The report page's form (docs/report.md): docs/javascripts/report.js fills it from the editor's draft and sends it.
+REPORT_FORM = """
+<form id="report-form" class="report-form" novalidate>
+<label for="report-title">Title <span class="report-hint">(optional: a few words)</span></label>
+<input id="report-title" name="title" type="text" maxlength="120" autocomplete="off" placeholder="Export stops at 40%">
+<label for="report-text">What happened</label>
+<textarea id="report-text" name="text" rows="14" maxlength="8000" required>What happened:
+
+What I expected:
+
+Steps:
+
+</textarea>
+<p class="report-hint" id="report-count"></p>
+<div class="report-facts">
+<label>Editor <input id="report-app" name="app" type="text" maxlength="60" autocomplete="off" placeholder="0.9.0"></label>
+<label>Engine <input id="report-engine" name="engine" type="text" maxlength="60" autocomplete="off" placeholder="0.9.0"></label>
+<label>Runs on
+<input id="report-platform" name="platform" type="text" maxlength="60" autocomplete="off" placeholder="Windows desktop app">
+</label>
+</div>
+<div id="report-turnstile" class="report-turnstile"></div>
+<p class="report-public"><strong>Your report becomes a public GitHub issue</strong>, so leave out anything private. We can't reply
+to you unless you leave a way to reach you in the text, such as a Discord name.</p>
+<button id="report-send" class="md-button md-button--primary" type="submit" disabled>Send</button>
+<div id="report-result" class="report-result" role="status" aria-live="polite"></div>
+</form>
+
+<noscript>This form needs JavaScript: file an issue on GitHub instead (below).</noscript>
+"""
 
 
 def on_page_markdown(markdown, page, config, files):
@@ -39,6 +72,7 @@ def on_page_markdown(markdown, page, config, files):
         with open(os.path.join(docs, SHOWCASE, "index.json"), encoding="utf-8") as f:
             entries = [site_paths(e) for e in json.load(f)]
         markdown = markdown.replace("<!-- showcase -->", gallery(entries, "../" * page.url.count("/")))
+    markdown = markdown.replace("<!-- report-form -->", REPORT_FORM)
     return markdown
 
 
