@@ -21,7 +21,7 @@ pub const PAGE: &str = "LANDSCAPER_REPORTS_PAGE";
 pub const ACCOUNT_HEADER: &str = "LANDSCAPER_ACCOUNT_HEADER";
 
 /// What a report says it came through, and the hub's area for it.
-pub const SOURCE: &str = "web";
+pub const SOURCE: &str = "forge";
 const AREA: &str = "landscaper";
 
 /// The longest request body taken (bytes): the text and the context below, with room for JSON's escapes.
@@ -169,7 +169,7 @@ mod tests {
             "reporter_account": "someone-else",
         });
         let r = hub_report(&serde_json::to_vec(&body).unwrap(), "alice", Some("ab12")).unwrap();
-        assert_eq!((r["type"].as_str(), r["area"].as_str(), r["source"].as_str()), (Some("bug"), Some("landscaper"), Some("web")));
+        assert_eq!((r["type"].as_str(), r["area"].as_str(), r["source"].as_str()), (Some("bug"), Some("landscaper"), Some("forge")));
         assert!(r["title"].as_str().unwrap().starts_with("Paint breaks"));
         assert_eq!(r["title"].as_str().unwrap().chars().count(), MAX_TITLE);
         assert_eq!(r["text"].as_str().unwrap().chars().count(), MAX_TEXT);

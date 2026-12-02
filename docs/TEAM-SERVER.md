@@ -306,7 +306,7 @@ send a report to the team's reports hub instead of opening the public report pag
   without the two settings, 400 for a report without a title, 502 when the hub is down or refuses (its own words for a 4xx), and
   429 when the hub says the reporter sent too many. It is allowed in an admin's read-only view of a workspace: it changes none.
 - The engine sends `POST $LANDSCAPER_REPORTS_URL/api/v1/reports` with `Authorization: Bearer $LANDSCAPER_REPORTS_KEY`, as
-  `{ type: "bug", area: "landscaper", title, text, source: "web", reporter_account, private_context }`, and waits 15 s at most.
+  `{ type: "bug", area: "landscaper", title, text, source: "forge", reporter_account, private_context }`, and waits 15 s at most.
   The address is the setting's alone: nothing the page sends goes into it. The page never sees the key.
 - Every field is capped (title 200 characters, text 8,000, each context field 120, 10 errors of 300, the body 64 KB) and has its
   control characters taken out. The engine's version in the context is its own, not the page's; the context also names the user
