@@ -171,20 +171,22 @@ impl Overhang {
                 let Some(placed) = hm.objects.get(i) else { continue };
                 let owner = |v: f32, n: i64| ((v / TILE).floor() as i64).clamp(0, n - 1) as usize;
                 trees.entry((owner(placed.x, nx), owner(placed.y, ny))).or_default().push(i);
-                if past(&hm, placed.x, placed.y) >= CARD_FROM && cards::is_tree(&placed.model) {
-                    if !atlases.contains_key(&placed.model) {
+                // (one atlas a model however its name is cased: the game's resrefs aren't)
+                let model = placed.model.to_ascii_lowercase();
+                if past(&hm, placed.x, placed.y) >= CARD_FROM && cards::is_tree(&model) {
+                    if !atlases.contains_key(&model) {
                         match cards::atlas(&placed.model) {
                             Ok(a) => {
                                 if let Some(dir) = dump {
-                                    cards::dump(dir, &placed.model, &a)?;
+                                    cards::dump(dir, &model, &a)?;
                                 }
                                 let n = atlases.len();
-                                atlases.insert(placed.model.clone(), (Arc::new(a), n));
+                                atlases.insert(model.clone(), (Arc::new(a), n));
                             }
                             Err(e) => eprintln!("  {}: drawn as its model past the edge, no cards ({e:#})", placed.model),
                         }
                     }
-                    if atlases.contains_key(&placed.model) {
+                    if atlases.contains_key(&model) {
                         continue;
                     }
                 }
@@ -481,7 +483,7 @@ impl Overhang {
         let mut models = mdl::Batches::new();
         for &i in list {
             let (Some(o), Some(p)) = (scene.objects.get(i), self.hm.objects.get(i)) else { continue };
-            if let Some((a, n)) = self.atlases.get(&p.model).filter(|_| past(&self.hm, p.x, p.y) >= CARD_FROM) {
+            if let Some((a, n)) = self.atlases.get(&p.model.to_ascii_lowercase()).filter(|_| past(&self.hm, p.x, p.y) >= CARD_FROM) {
                 self.counts.card_trees.fetch_add(1, Ordering::Relaxed);
                 let (sn, cs) = p.bearing.sin_cos();
                 let turn =
