@@ -148,6 +148,31 @@ pub fn create(game: &mg_rules::GameData, resref: &str, from: &str, kind: &str) -
     Ok(json!({ "resref": resref, "source": text }))
 }
 
+/// Brings in the builder's own script `resref` (`text`) from an area file, as [`crate::newbp::bring`] does a blueprint: written
+/// only where the workspace has none of that name and neither the module nor the game has one.
+pub fn bring(game: Option<&mg_rules::GameData>, resref: &str, text: &str) -> Result<crate::newbp::Brought> {
+    use crate::newbp::Brought;
+    if !crate::newbp::resref_ok(resref) || text.len() > MAX_BYTES {
+        return Ok(Brought::Refused(format!("{resref}.nss isn't a script's name, or is over {} KB", MAX_BYTES / 1024)));
+    }
+    if let Some(mine) = read(resref) {
+        return Ok(if mine == text { Brought::Had } else { Brought::KeptYours });
+    }
+    let theirs = module_script(resref).is_some()
+        || game
+            .zip(mg_core::ResRef::from_str(resref).ok())
+            .is_some_and(|(g, r)| g.resman.contains(&ResKey { resref: r, restype: ResType::NSS }));
+    if theirs {
+        return Ok(Brought::Refused(format!("the module or the game has a script called {resref}")));
+    }
+    if list().len() >= 100 {
+        return Ok(Brought::Refused("that's a lot of new scripts: publish or delete some first".into()));
+    }
+    std::fs::create_dir_all(dir())?;
+    std::fs::write(path(resref), text)?;
+    Ok(Brought::Added)
+}
+
 /// Saves the builder's own script `resref` and compiles it; the compiler's answer.
 pub fn save(game: &mg_rules::GameData, resref: &str, text: &str) -> Result<Json> {
     anyhow::ensure!(read(resref).is_some(), "no script {resref} of yours");

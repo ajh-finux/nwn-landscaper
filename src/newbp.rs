@@ -318,6 +318,46 @@ pub(crate) fn write(ext: &str, resref: &str, doc: &Json) -> Result<()> {
     Ok(())
 }
 
+/// What bringing in one of the builder's own blueprints, conversations or scripts from an area file did (`src/areafile.rs`).
+#[derive(Debug, PartialEq)]
+pub enum Brought {
+    /// Written into the workspace.
+    Added,
+    /// The workspace had it already, the same.
+    Had,
+    /// The workspace has another of that name, which stays as it is.
+    KeptYours,
+    /// Not written, and why.
+    Refused(String),
+}
+
+/// Brings in the builder's own blueprint (or conversation) `resref` of type `ext`, GFF JSON `text`, from an area file: written
+/// only where the workspace has none of that name, and neither the module nor the game has one (it would stand in for theirs),
+/// with the same limits as making one here.
+pub fn bring(game: Option<&GameData>, ext: &str, resref: &str, text: &str) -> Result<Brought> {
+    if !EXTS.contains(&ext) || !resref_ok(resref) {
+        return Ok(Brought::Refused(format!("{resref}.{ext} isn't a blueprint's name")));
+    }
+    let Ok(doc) = serde_json::from_str::<Json>(text) else { return Ok(Brought::Refused("it isn't GFF JSON".into())) };
+    if !doc.is_object() || (ext != "dlg" && doc[resref_label(ext)]["value"].as_str() != Some(resref)) {
+        return Ok(Brought::Refused(format!("it doesn't say it is {resref}")));
+    }
+    if let Some(mine) = read(ext, resref) {
+        let same = serde_json::from_str::<Json>(&mine).is_ok_and(|m| m == doc);
+        return Ok(if same { Brought::Had } else { Brought::KeptYours });
+    }
+    if let Some(g) = game
+        && taken(g, ext, resref)?
+    {
+        return Ok(Brought::Refused(format!("the module or the game has a {ext} called {resref}")));
+    }
+    if list(ext).len() >= 200 {
+        return Ok(Brought::Refused("that's a lot of new blueprints: publish or delete some first".into()));
+    }
+    write(ext, resref, &doc)?;
+    Ok(Brought::Added)
+}
+
 /// A new blueprint, copied from `from` (any blueprint of the same kind), with `resref`, `name` and a tag to match.
 pub fn create(game: &GameData, ext: &str, resref: &str, from: &str, name: &str) -> Result<Json> {
     check_ext(ext)?;
